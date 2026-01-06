@@ -15,44 +15,91 @@
 - ✅ 실제 매매 가능한 수준의 신뢰성 확보
 - ✅ 대시보드를 통한 실시간 매매 신호 제공
 
+## ⚡ 빠른 시작 (Quick Start)
+
+### 1단계: 환경 설정
+
+```bash
+# 가상환경 활성화
+source venv/bin/activate
+
+# 패키지 설치
+pip install -r requirements.txt
+
+# 환경 변수 설정
+cp .env.example .env
+# .env 파일을 편집하여 PostgreSQL 정보 입력
+```
+
+### 2단계: PostgreSQL 설치 및 데이터베이스 생성
+
+```bash
+# macOS (Homebrew)
+brew install postgresql@15
+brew services start postgresql@15
+
+# 데이터베이스 생성
+psql postgres
+CREATE DATABASE stock_trading;
+\q
+```
+
+### 3단계: 데이터 수집 실행
+
+```bash
+# 전체 파이프라인 실행 (최초 1회)
+python -m src.data_collection.pipeline
+
+# 결과: 미국 Mag7 + 한국 HBM 종목 1년치 데이터 수집
+```
+
+### 📖 상세 가이드
+
+전체 설치 과정은 **[SETUP_GUIDE.md](SETUP_GUIDE.md)**를 참고하세요.
+
+---
+
 ## 시작하기
 
 ### 필수 요구사항
 - Python 3.8 이상
+- PostgreSQL 12 이상
 - pip (Python 패키지 관리자)
-
-### 설치 방법
-
-1. **저장소 클론 (이미 완료된 경우 생략)**
-```bash
-git clone <repository-url>
-cd stock_trading_discriminator
-```
-
-2. **가상환경 활성화**
-```bash
-# macOS/Linux
-source venv/bin/activate
-
-# Windows
-venv\Scripts\activate
-```
-
-3. **필요한 패키지 설치**
-```bash
-pip install -r requirements.txt
-```
 
 ## 프로젝트 구조
 
 ```
 stock_trading_discriminator/
-├── .claude/              # 프로젝트 이력 및 문서
+├── .claude/              # AI 작업 이력
 │   └── project-history.md
+├── docs/                 # 📚 프로젝트 문서 (9개)
+│   ├── 01-domain-knowledge.md
+│   ├── 02-project-proposal-guide.md
+│   ├── 03-user-flow-and-setup.md
+│   ├── 04-development-roadmap.md
+│   ├── 05-achieving-90-percent-accuracy.md
+│   ├── 06-global-stock-data-collection.md
+│   ├── 07-global-trading-strategies-2025-2026.md  # ChatGPT 검증
+│   ├── 08-implementation-priority-strategies.md
+│   └── 09-verified-strategies-2025-2026.md  # ⭐ 최종 전략
+├── src/                  # ✅ 소스 코드 (Week 1 완성)
+│   ├── data_collection/
+│   │   ├── us_collector.py       # 미국 주식 수집기
+│   │   ├── kr_collector.py       # 한국 주식 수집기
+│   │   └── pipeline.py           # 통합 파이프라인
+│   ├── database/
+│   │   ├── models.py             # PostgreSQL 스키마
+│   │   └── connection.py         # DB 연결 관리
+│   ├── strategies/               # 전략 구현 (Week 2)
+│   ├── backtesting/              # 백테스팅 (Week 3-4)
+│   └── utils/
+├── tests/                # 테스트 코드
 ├── venv/                 # Python 가상환경
-├── .gitignore           # Git 제외 파일 설정
-├── requirements.txt     # Python 패키지 의존성
-└── README.md           # 프로젝트 개요 (현재 파일)
+├── .env.example          # 환경 변수 템플릿
+├── .gitignore
+├── requirements.txt      # ✅ 패키지 의존성 (pykrx 추가됨)
+├── SETUP_GUIDE.md        # ⭐ 설치 및 실행 가이드
+└── README.md            # 프로젝트 개요 (현재 파일)
 ```
 
 ## 🌟 주요 기능
@@ -74,6 +121,34 @@ stock_trading_discriminator/
 - 📱 **웹 애플리케이션 배포** (Streamlit/FastAPI)
 - 📊 **GA4 유저 행동 분석**
 - 🚀 **실전 매매 적용 준비**
+
+## 👤 사용자 흐름 (User Flow)
+
+### 간단 버전
+
+```
+백엔드 (자동화)                  프론트엔드 (사용자)
+─────────────                    ───────────────
+📊 데이터 수집                   👤 웹사이트 접속
+   (매일 자동)                      │
+   │                                ▼
+   ▼                           📊 Top 10 확인
+🤖 ML 예측                        - 매수 추천 5개
+   (Buy/Sell)                     - 매도 추천 5개
+   │                                │
+   ▼                                ▼
+💾 PostgreSQL 저장              📈 종목 상세 페이지
+                                   - 예측 근거
+                                   - 목표가/손절가
+                                   │
+                                   ▼
+                                💡 의사결정
+                                   → 증권사 앱에서 매매
+```
+
+**상세 플로우**: [docs/03-user-flow-and-setup.md](docs/03-user-flow-and-setup.md)
+
+---
 
 ## 개발 가이드
 
@@ -99,6 +174,7 @@ pytest tests/
 
 전체 문서는 [`docs/` 폴더](docs/)에 있습니다:
 
+### 기획 문서 (Phase 0)
 1. **[01-domain-knowledge.md](docs/01-domain-knowledge.md)** - 주식 도메인 기초 지식
 2. **[02-project-proposal-guide.md](docs/02-project-proposal-guide.md)** - 프로젝트 기획서 작성 가이드
 3. **[03-user-flow-and-setup.md](docs/03-user-flow-and-setup.md)** - 유저 플로우 및 환경 셋팅
@@ -106,8 +182,13 @@ pytest tests/
 5. **[05-achieving-90-percent-accuracy.md](docs/05-achieving-90-percent-accuracy.md)** ⭐ - 90% 정확도 달성 전략
 6. **[06-global-stock-data-collection.md](docs/06-global-stock-data-collection.md)** - 국내외 데이터 수집 방법
 
-### 빠른 시작
-- 🚀 [환경 셋팅 가이드](docs/03-user-flow-and-setup.md#6-환경-셋팅-로드맵)
+### 전략 조사 문서 (2025-2026 최신)
+7. **[07-global-trading-strategies-2025-2026.md](docs/07-global-trading-strategies-2025-2026.md)** - ChatGPT 답변 검증
+8. **[08-implementation-priority-strategies.md](docs/08-implementation-priority-strategies.md)** - 구현 우선순위
+9. **[09-verified-strategies-2025-2026.md](docs/09-verified-strategies-2025-2026.md)** ⭐⭐⭐ - **최종 확정 전략**
+
+### 실행 가이드
+- 🚀 **[SETUP_GUIDE.md](SETUP_GUIDE.md)** - 설치 및 데이터 수집 실행 방법
 - 📖 [도메인 지식 학습](docs/01-domain-knowledge.md)
 - 🗓️ [Week 1 작업 시작](docs/04-development-roadmap.md#week-1-환경-셋팅-및-데이터-수집)
 
@@ -148,7 +229,17 @@ pytest tests/
 ## 🚀 로드맵
 
 - [x] **Phase 0** (완료): 프로젝트 기획 및 문서화
-- [ ] **Phase 1** (Week 1-4): 데이터 파이프라인 구축
+- [x] **Week 1 Day 1-2** (완료): 프로젝트 구조 및 데이터 수집 코드
+  - ✅ PostgreSQL 스키마 설계 (8개 테이블)
+  - ✅ 미국 주식 수집기 (yfinance)
+  - ✅ 한국 주식 수집기 (pykrx)
+  - ✅ 통합 파이프라인 구현
+  - ✅ 2025-2026 전략 조사 및 검증
+- [ ] **Week 1 Day 3-7**: 데이터 수집 실행 및 검증
+  - [ ] PostgreSQL 설치 및 테스트
+  - [ ] 1년치 데이터 수집 (미국 Mag7, 한국 HBM)
+  - [ ] 데이터 품질 검증
+- [ ] **Week 2-4**: 전략 구현 및 백테스팅
 - [ ] **Phase 2** (Week 5-8): ML 모델 개발 및 90% 정확도 달성
 - [ ] **Phase 3** (Week 9-12): 배포 및 실전 검증
 

@@ -14,6 +14,7 @@ scikit-learn==1.4.0
 # 주식 데이터 수집
 yfinance==0.2.35
 pandas-datareader==0.10.0
+pykrx==1.0.46  # 한국 주식 데이터 (KRX 공식)
 
 # 시계열 분석
 statsmodels==0.14.1
