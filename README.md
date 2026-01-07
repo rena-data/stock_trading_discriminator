@@ -187,6 +187,17 @@ pytest tests/
 8. **[08-implementation-priority-strategies.md](docs/08-implementation-priority-strategies.md)** - 구현 우선순위
 9. **[09-verified-strategies-2025-2026.md](docs/09-verified-strategies-2025-2026.md)** ⭐⭐⭐ - **최종 확정 전략**
 
+### 기획서 (프로젝트 소개용)
+10. **[10-project-proposal-summary.md](docs/10-project-proposal-summary.md)** ⭐ - **기획서 요약본 (A4 2장)**
+    - 비전공자, 신규 개발자/기획자용
+    - 프로젝트 전반 빠른 이해
+11. **[10-project-proposal-draft.md](docs/10-project-proposal-draft.md)** - 기획서 상세본 (A4 15장)
+
+| 버전 | 분량 | 대상 | 추천 |
+|------|------|------|------|
+| **요약본** | A4 2장 | 비전공자, 처음 보는 사람 | ⭐ 먼저 읽기 |
+| 상세본 | A4 15장 | 상세 검토 필요 시 | 참고용 |
+
 ### 실행 가이드
 - 🚀 **[SETUP_GUIDE.md](SETUP_GUIDE.md)** - 설치 및 데이터 수집 실행 방법
 - 📖 [도메인 지식 학습](docs/01-domain-knowledge.md)

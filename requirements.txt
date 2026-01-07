@@ -72,3 +72,6 @@ zipline-reloaded==3.0.3
 
 # 스케줄링
 apache-airflow==2.8.0
+
+# 대시보드 프로토타입
+streamlit==1.30.0
