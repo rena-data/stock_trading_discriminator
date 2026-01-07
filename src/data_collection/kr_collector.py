@@ -93,6 +93,10 @@ class KRStockCollector:
                     logger.warning(f"{ticker}: 데이터 없음")
                     continue
 
+                # pykrx API 컬럼: ['시가', '고가', '저가', '종가', '거래량', '등락률']
+                # 등락률 컬럼 제거하고 필요한 컬럼만 선택
+                df = df[['시가', '고가', '저가', '종가', '거래량']].copy()
+
                 # 컬럼명 영문 소문자로 변경
                 df.columns = ['open', 'high', 'low', 'close', 'volume']
 

@@ -8,6 +8,9 @@ PostgreSQL 테이블 스키마:
 4. stock_info: 종목 기본 정보
 5. trading_signals: ML 모델 예측 신호
 6. backtest_results: 백테스팅 결과
+7. market_indices: 시장 지수 데이터
+8. vix_data: VIX 지수 데이터
+9. news_articles: 뉴스 기사 데이터 (Phase 2)
 """
 
 from sqlalchemy import (
@@ -228,6 +231,45 @@ class VIXData(Base):
 
     def __repr__(self):
         return f"<VIXData(date={self.date}, close={self.close})>"
+
+
+class NewsArticle(Base):
+    """뉴스 기사 데이터 (Phase 2 - 보조 지표)"""
+    __tablename__ = 'news_articles'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    ticker = Column(String(10), nullable=False, index=True)  # 관련 종목
+    ticker_name = Column(String(50))  # 종목명
+
+    # 기사 정보
+    title = Column(String(500), nullable=False)  # 기사 제목
+    content = Column(Text)  # 기사 본문
+    summary = Column(Text)  # 요약 (선택적)
+
+    # 출처 정보
+    source = Column(String(50), nullable=False)  # Naver, Daum, 매일경제 등
+    url = Column(String(1000))  # 원문 URL
+    author = Column(String(100))  # 기자명
+
+    # 시간 정보
+    published_at = Column(DateTime, nullable=False, index=True)  # 기사 발행 시간
+    created_at = Column(DateTime, default=datetime.now, nullable=False)  # 수집 시간
+
+    # 감성 분석 (Phase 2에서 구현)
+    sentiment_score = Column(Float)  # -1.0 ~ 1.0 (부정 ~ 긍정)
+    sentiment_label = Column(String(10))  # POSITIVE, NEGATIVE, NEUTRAL
+
+    # 카테고리
+    category = Column(String(50))  # 실적, 공시, 시황, 분석 등
+
+    __table_args__ = (
+        Index('ix_news_ticker_published', 'ticker', 'published_at'),
+        Index('ix_news_published', 'published_at'),
+        Index('ix_news_sentiment', 'sentiment_score'),
+    )
+
+    def __repr__(self):
+        return f"<NewsArticle(ticker={self.ticker}, title={self.title[:30]}..., published={self.published_at})>"
 
 
 # === 데이터베이스 초기화 함수 ===
