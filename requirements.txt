@@ -9,7 +9,7 @@ seaborn==0.13.1
 plotly==5.18.0
 
 # 머신러닝
-scikit-learn==1.4.0
+scikit-learn==1.8.0
 
 # 주식 데이터 수집
 yfinance==0.2.35
