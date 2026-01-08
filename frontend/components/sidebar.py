@@ -21,11 +21,11 @@ def render_sidebar(df: pd.DataFrame):
         # 포트폴리오 금액 설정
         portfolio_amount = st.number_input(
             "💰 투자 가능 금액 (원)",
-            min_value=100000,
+            min_value=1,
             max_value=100000000,
             value=10000000,
             step=100000,
-            help="투자 비중 계산 기준 금액 (10만원 단위, +/- 버튼 사용 가능)",
+            help="투자 비중 계산 기준 금액 (1원 ~ 1억원)",
             key="portfolio_number_input"
         )
 
@@ -33,17 +33,10 @@ def render_sidebar(df: pd.DataFrame):
         st.markdown(f"**현재 설정**: ₩{portfolio_amount:,}")
 
         # 안내 메시지
-        if portfolio_amount == 100000:
-            st.info("💡 최소 금액입니다")
+        if portfolio_amount < 100000:
+            st.info("💡 소액 투자 설정")
         elif portfolio_amount == 100000000:
             st.info("💡 최대 금액입니다")
-
-        investment_style = st.radio(
-            "📈 투자 성향",
-            ["🔵 보수적", "⭐ 중립적", "🔥 공격적"],
-            index=1,
-            help="선택한 성향에 맞는 투자 비중을 추천합니다"
-        )
 
         st.markdown("---")
 
@@ -52,18 +45,6 @@ def render_sidebar(df: pd.DataFrame):
 
         # 알림 설정 목록
         _render_alerts(df)
-
-        st.markdown("---")
-
-        # 대상 업종
-        st.markdown("### 📌 대상 업종")
-        st.info("""
-        💎 **반도체** (6종목)
-        🔋 **2차전지** (4종목)
-        💊 **바이오** (3종목)
-        🌐 **인터넷** (3종목)
-        💰 **금융** (2종목)
-        """)
 
         st.markdown("---")
 
@@ -88,25 +69,27 @@ def render_sidebar(df: pd.DataFrame):
 
         st.markdown("---")
 
-        # 프로토타입 안내
-        st.info("""
-        ### ℹ️ 프로토타입 안내
+        # 시스템 안내
+        st.success("""
+        ### ✅ 현재 시스템 상태
 
-        **현재 단계**: UI/UX 프로토타입 (Mock 데이터)
+        **Phase 1 MVP 완료**:
+        - 🤖 **LSTM 모델 v2**: 실제 학습 완료 (F1: 64.20%)
+        - 📊 **데이터**: SQLite DB (7개 종목, 486일)
+        - 📈 **백테스팅**: 평균 수익률 55.40% (1.5년)
+        - 🎯 **승률**: 86% (6/7 종목 수익)
+        - 💰 **샤프비율**: 0.73 (양호한 위험 조정 수익)
 
-        **실제 운영 환경 (예정)**:
-        - 📊 PostgreSQL에서 실시간 데이터 조회
-        - 🚀 FastAPI로 REST API 제공
-        - 🤖 LSTM/Transformer 모델로 예측
-        - ⚡ Redis 캐싱으로 성능 최적화
-        - 🔔 **알림 기능**: 이메일/푸시 알림 (매수/매도 신호 발생 시)
-        - 📌 **관심종목**: PostgreSQL DB 저장 및 마이페이지 제공
+        **Phase 2 개선 진행 중**:
+        - 📅 **더 많은 데이터 수집** (1년 추가)
+        - ⚙️ **하이퍼파라미터 튜닝**
+        - 🔧 **피처 엔지니어링 개선**
+        - 🤝 **앙상블 모델 시도**
 
-        **개발 일정**:
-        - Week 3: PostgreSQL & FastAPI 연동
-        - Week 5: ML 모델 적용
-        - Week 7: 알림 시스템 (이메일/푸시)
-        - Week 9: 실전 배포
+        **향후 계획**:
+        - 🚀 FastAPI 백엔드 구현
+        - 🔔 이메일/푸시 알림 시스템
+        - 📌 포트폴리오 관리 기능
         """)
 
 

@@ -37,6 +37,83 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 
+class FocalLoss(nn.Module):
+    """
+    Focal Loss for Binary Classification
+
+    클래스 불균형 문제를 해결하기 위한 손실 함수
+    쉬운 샘플의 가중치를 낮추고 어려운 샘플에 집중
+
+    FL(p_t) = -alpha_t * (1 - p_t)^gamma * log(p_t)
+    """
+
+    def __init__(self, alpha=0.25, gamma=2.0, reduction='mean'):
+        """
+        Args:
+            alpha: 클래스 가중치 (기본: 0.25)
+            gamma: 초점 파라미터 (기본: 2.0)
+            reduction: 'mean' or 'sum'
+        """
+        super(FocalLoss, self).__init__()
+        self.alpha = alpha
+        self.gamma = gamma
+        self.reduction = reduction
+
+    def forward(self, inputs, targets):
+        """
+        Args:
+            inputs: 모델 출력 (확률값, 0~1)
+            targets: 타겟 레이블 (0 or 1)
+        """
+        # BCE loss 계산
+        bce_loss = nn.functional.binary_cross_entropy(inputs, targets, reduction='none')
+
+        # p_t 계산
+        p_t = inputs * targets + (1 - inputs) * (1 - targets)
+
+        # Focal Loss 계산
+        focal_weight = (1 - p_t) ** self.gamma
+        focal_loss = self.alpha * focal_weight * bce_loss
+
+        if self.reduction == 'mean':
+            return focal_loss.mean()
+        elif self.reduction == 'sum':
+            return focal_loss.sum()
+        else:
+            return focal_loss
+
+
+class WeightedBCELoss(nn.Module):
+    """
+    클래스 가중치가 적용된 Binary Cross Entropy Loss
+    """
+
+    def __init__(self, pos_weight=1.0):
+        """
+        Args:
+            pos_weight: 양성 클래스(매수)의 가중치
+        """
+        super(WeightedBCELoss, self).__init__()
+        self.pos_weight = pos_weight
+
+    def forward(self, inputs, targets):
+        """
+        Args:
+            inputs: 모델 출력 (확률값)
+            targets: 타겟 레이블
+        """
+        # 가중치 적용
+        weight = targets * self.pos_weight + (1 - targets)
+
+        # BCE loss
+        bce = nn.functional.binary_cross_entropy(inputs, targets, reduction='none')
+
+        # 가중치 적용 후 평균
+        weighted_bce = (weight * bce).mean()
+
+        return weighted_bce
+
+
 class EarlyStopping:
     """조기 종료 클래스"""
 
@@ -352,14 +429,24 @@ def train_model(
 
     # 클래스 가중치 계산
     class_weights_dict = calculate_class_weights(y_train.numpy())
-    class_weights = torch.FloatTensor([class_weights_dict[0], class_weights_dict[1]]).to(device)
+    pos_weight = class_weights_dict[1] / class_weights_dict[0]  # 매수 클래스 가중치
 
-    criterion = nn.BCELoss()  # Binary Cross Entropy (이미 sigmoid 적용됨)
+    # 손실 함수 선택 (WeightedBCELoss 사용)
+    # 소수 클래스(매수)에 더 높은 가중치 적용
+    criterion = WeightedBCELoss(pos_weight=pos_weight * 2.0)  # 가중치 2배 증폭
+
+    # 대안1: Focal Loss
+    # criterion = FocalLoss(alpha=0.75, gamma=2.0)
+
+    # 대안2: 기본 BCELoss (비교용)
+    # criterion = nn.BCELoss()
+
     optimizer = optim.Adam(model.parameters(), lr=learning_rate)
 
-    logger.info(f"손실 함수: BCELoss")
+    logger.info(f"손실 함수: WeightedBCELoss (pos_weight={pos_weight * 2.0:.2f})")
     logger.info(f"옵티마이저: Adam (lr={learning_rate})")
     logger.info(f"클래스 가중치: {class_weights_dict}")
+    logger.info(f"매수 클래스 상대 가중치: {pos_weight:.2f}")
 
     # 5. 학습
     logger.info("\n" + "=" * 60)
@@ -496,7 +583,7 @@ if __name__ == "__main__":
     parser.add_argument('--epochs', type=int, default=100, help='에폭 수')
     parser.add_argument('--lr', type=float, default=0.001, help='학습률')
     parser.add_argument('--patience', type=int, default=10, help='조기 종료 patience')
-    parser.add_argument('--save_dir', type=str, default='models', help='모델 저장 디렉토리')
+    parser.add_argument('--save_dir', type=str, default='src/ml/models', help='모델 저장 디렉토리')
 
     args = parser.parse_args()
 

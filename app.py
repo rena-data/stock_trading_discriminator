@@ -25,6 +25,7 @@ from frontend.components.footer import render_footer
 # 유틸리티 import
 from frontend.utils.market_utils import get_market_status
 from frontend.utils.mock_data import generate_market_indices, generate_mock_signals
+from frontend.utils.model_data_service import generate_real_signals, get_model_info, get_backtest_summary
 
 
 # ========== 페이지 설정 ==========
@@ -61,9 +62,37 @@ def main():
     # 4. 뉴스 섹션
     render_news_section()
 
-    # 5. 데이터 로드 (Mock 데이터)
-    # 실제 운영 시: FastAPI /api/v1/signals/top10 호출
-    df = generate_mock_signals()
+    # 5. 데이터 로드 (실제 모델 데이터 또는 Mock 데이터)
+    try:
+        df = generate_real_signals()
+        data_source = "실제 모델 v2"
+
+        # 모델 정보 및 백테스팅 요약
+        model_info = get_model_info()
+        backtest_summary = get_backtest_summary()
+
+        # 모델 정보 표시
+        st.info(f"""
+        **🤖 모델 정보**
+        버전: {model_info['version']} |
+        테스트 F1: {model_info['test_f1']:.2f}% |
+        재현율: {model_info['test_recall']:.1f}% |
+        데이터: {data_source}
+        """)
+
+        # 백테스팅 요약 표시
+        if backtest_summary:
+            st.success(f"""
+            **📊 백테스팅 성과 (1.5년)**
+            평균 수익률: {backtest_summary['avg_return']:.2f}% |
+            평균 샤프비율: {backtest_summary['avg_sharpe']:.2f} |
+            승률: {backtest_summary['profitable_stocks']}/{backtest_summary['total_stocks']} ({backtest_summary['win_rate']:.1f}%)
+            """)
+    except Exception as e:
+        st.warning(f"⚠️ 실제 모델 데이터 로드 실패: {e}")
+        st.info("📦 Mock 데이터로 전환합니다.")
+        df = generate_mock_signals()
+        data_source = "Mock 데이터"
 
     # 6. 사이드바
     render_sidebar(df)
