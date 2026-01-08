@@ -1,9 +1,10 @@
 # 📈 Stock Trading Discriminator
 
-**국내 주식 AI 매매 신호 예측 시스템 (Phase 2 완료)**
+**국내 주식 AI 매매 신호 예측 시스템 (Phase 2 완료 + FastAPI 백엔드)**
 
 > LSTM 딥러닝 모델 기반 주식 매매 신호 예측 시스템
 > F1 Score: 64.20% | 백테스팅 평균 수익률: 189.86% (3년간)
+> FastAPI REST API + Streamlit 프론트엔드
 
 ## 🎯 프로젝트 개요
 
@@ -73,10 +74,25 @@ chmod +x src/ml/backtest_all_stocks.sh
 cat src/ml/backtests/backtest_summary.csv
 ```
 
-### 5. Streamlit 대시보드 실행
+### 5. FastAPI 백엔드 서버 실행
 
 ```bash
+# FastAPI 서버 시작 (포트 8000)
+source venv/bin/activate
+python -m uvicorn src.api.main:app --host 0.0.0.0 --port 8000 --reload
+
+# API 문서 확인
+# http://localhost:8000/docs (Swagger UI)
+# http://localhost:8000/redoc (ReDoc)
+```
+
+### 6. Streamlit 대시보드 실행
+
+```bash
+# Streamlit 앱 시작 (포트 8503)
 streamlit run app.py --server.port 8503
+
+# FastAPI 서버가 실행 중이어야 함 (포트 8000)
 ```
 
 ## 📁 프로젝트 구조
@@ -92,6 +108,15 @@ stock_trading_discriminator/
 ├── data/
 │   └── stock_trading.db                   # SQLite DB (5,110 레코드)
 ├── src/
+│   ├── api/                               # FastAPI 백엔드
+│   │   ├── main.py                        # FastAPI 앱
+│   │   ├── schemas/                       # Pydantic 스키마
+│   │   │   ├── signal.py                  # 신호 응답 스키마
+│   │   │   ├── prediction.py              # 예측 요청/응답
+│   │   │   ├── backtest.py                # 백테스팅 응답
+│   │   │   └── health.py                  # 헬스체크 응답
+│   │   └── services/
+│   │       └── model_service.py           # 모델 로딩 & 예측
 │   ├── ml/
 │   │   ├── models_final/                  # 학습된 모델 (7개)
 │   │   ├── predictions/                   # 예측 결과
@@ -107,6 +132,10 @@ stock_trading_discriminator/
 │   ├── data_collection/                   # 데이터 수집
 │   └── utils/                             # 유틸리티
 ├── frontend/                              # Streamlit 컴포넌트
+│   ├── components/                        # UI 컴포넌트
+│   ├── utils/                             # 유틸리티
+│   └── services/
+│       └── api_client.py                  # FastAPI 클라이언트
 └── docs/                                  # 문서
 ```
 
@@ -142,6 +171,63 @@ patience = 20            # 조기 종료
 - **변동성**: 볼린저 밴드, ATR
 - **거래량**: OBV
 - **기타**: 가격 변화율, 거래량 변화율 등
+
+## 🔌 API 엔드포인트
+
+### 헬스체크
+```http
+GET /api/health
+```
+서버 상태, 모델 로드 수, DB 연결 상태 확인
+
+**응답 예시:**
+```json
+{
+  "status": "healthy",
+  "version": "1.0.0",
+  "model_version": "v2.0",
+  "models_loaded": 7,
+  "database_connected": true
+}
+```
+
+### 매매 신호 조회
+```http
+GET /api/signals
+```
+전체 종목의 최신 매매 신호 조회
+
+**응답 예시:**
+```json
+{
+  "total": 7,
+  "signals": [
+    {
+      "ticker": "005930",
+      "name": "삼성전자",
+      "sector": "반도체",
+      "signal": "BUY",
+      "confidence": 0.85,
+      "current_price": 75000,
+      "target_price": 82500,
+      "stop_loss": 71250,
+      ...
+    }
+  ],
+  "model_version": "v2.0"
+}
+```
+
+### 백테스팅 결과 조회
+```http
+GET /api/backtest/{ticker}
+GET /api/backtest
+```
+개별 종목 또는 전체 백테스팅 결과 조회
+
+**API 문서:**
+- Swagger UI: `http://localhost:8000/docs`
+- ReDoc: `http://localhost:8000/redoc`
 
 ## 📊 데이터
 
@@ -269,10 +355,12 @@ Phase 2 작업을 비전공자도 이해할 수 있도록 4개의 주피터 노�
 
 - **언어**: Python 3.11
 - **딥러닝**: PyTorch
+- **백엔드**: FastAPI, Uvicorn
+- **프론트엔드**: Streamlit
 - **데이터**: pandas, numpy
 - **시각화**: matplotlib, seaborn, plotly
-- **데이터베이스**: SQLite
-- **웹**: Streamlit
+- **데이터베이스**: SQLite, SQLAlchemy
+- **API**: Pydantic, requests
 - **데이터 수집**: pykrx
 
 ## 📞 문의

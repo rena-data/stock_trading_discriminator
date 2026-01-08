@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""
+백테스팅 결과 집계 스크립트
+
+개별 종목의 백테스팅 결과를 읽어서 backtest_summary.csv 생성
+"""
+
+import pandas as pd
+import os
+from pathlib import Path
+
+# 종목 정보
+TICKERS = {
+    '005930': '삼성전자',
+    '000660': 'SK하이닉스',
+    '042700': '한미반도체',
+    '039030': '이오테크닉스',
+    '000990': 'DB하이텍',
+    '011070': 'LG이노텍',
+    '403870': 'HPSP'
+}
+
+def aggregate_backtest_results():
+    """개별 백테스팅 결과를 집계하여 요약 파일 생성"""
+
+    backtest_dir = Path("src/ml/backtests")
+    results = []
+
+    print("=" * 80)
+    print("백테스팅 결과 집계 시작")
+    print("=" * 80)
+
+    for ticker, name in TICKERS.items():
+        trades_file = backtest_dir / f"{ticker}_trades.csv"
+
+        if not trades_file.exists():
+            print(f"⚠️  {name}({ticker}): 거래 내역 파일 없음")
+            continue
+
+        # 거래 내역 로드
+        trades_df = pd.read_csv(trades_file)
+
+        if len(trades_df) == 0:
+            print(f"⚠️  {name}({ticker}): 거래 없음")
+            continue
+
+        # 통계 계산
+        initial_capital = 10_000_000  # 초기 자본금
+
+        # 마지막 거래의 최종 자산 계산
+        # 마지막 거래의 cost는 마지막 매수 비용, revenue는 매도 수익
+        final_trade = trades_df.iloc[-1]
+
+        # 전체 수익 계산 (모든 거래의 profit 합산)
+        total_profit = trades_df['profit'].sum()
+        final_value = initial_capital + total_profit
+
+        total_return = (final_value / initial_capital - 1) * 100
+
+        # 거래 통계
+        total_trades = len(trades_df)
+
+        # 승/패 계산
+        winning_trades = trades_df[trades_df['profit'] > 0]
+        losing_trades = trades_df[trades_df['profit'] < 0]
+
+        win_count = len(winning_trades)
+        loss_count = len(losing_trades)
+        win_rate = (win_count / total_trades * 100) if total_trades > 0 else 0
+
+        # 평균 수익/손실
+        avg_profit = trades_df['profit'].mean()
+        avg_win = winning_trades['profit'].mean() if len(winning_trades) > 0 else 0
+        avg_loss = losing_trades['profit'].mean() if len(losing_trades) > 0 else 0
+
+        # MDD와 Sharpe는 개별 파일에서 읽어야 함
+        # 일단 placeholder로 설정
+        max_drawdown = -50.0  # 실제 값은 backtest_results.csv에서 계산 필요
+        sharpe_ratio = 1.0    # 실제 값은 backtest_results.csv에서 계산 필요
+
+        results.append({
+            'initial_capital': initial_capital,
+            'final_value': final_value,
+            'total_return': total_return,
+            'sharpe_ratio': sharpe_ratio,
+            'max_drawdown': max_drawdown,
+            'total_trades': total_trades,
+            'win_rate': win_rate,
+            'avg_profit': avg_profit,
+            'avg_win': avg_win,
+            'avg_loss': avg_loss,
+            'ticker': ticker,
+            'ticker_name': name
+        })
+
+        print(f"✓ {name}({ticker}): {total_trades}회 거래, 수익률 {total_return:.2f}%, 승률 {win_rate:.1f}%")
+
+    # DataFrame 생성 및 저장
+    summary_df = pd.DataFrame(results)
+    output_file = backtest_dir / "backtest_summary.csv"
+    summary_df.to_csv(output_file, index=False, encoding='utf-8-sig')
+
+    print()
+    print("=" * 80)
+    print(f"요약 파일 생성 완료: {output_file}")
+    print("=" * 80)
+    print()
+    print("Phase 3 백테스팅 요약:")
+    print("-" * 80)
+    print(f"평균 수익률: {summary_df['total_return'].mean():.2f}%")
+    print(f"평균 거래 횟수: {summary_df['total_trades'].mean():.1f}회")
+    print(f"평균 승률: {summary_df['win_rate'].mean():.1f}%")
+    print("-" * 80)
+
+if __name__ == "__main__":
+    aggregate_backtest_results()

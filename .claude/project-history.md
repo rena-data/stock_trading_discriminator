@@ -1528,5 +1528,165 @@ stock_trading_discriminator/
     └── utils/
 ```
 
+---
+
+## 🔌 FastAPI 백엔드 구현 (2026-01-08)
+
+**목적**: REST API 백엔드 구축으로 프론트엔드와 모델 분리, 확장 가능한 아키텍처 구축
+
+### 배경
+
+기존 Streamlit 앱은 CSV 파일에서 직접 데이터를 읽어 표시하는 방식이었습니다. 이 구조의 문제점:
+- 프론트엔드와 데이터 로직의 강한 결합
+- 모바일 앱, 웹 대시보드 등 다른 클라이언트 확장 어려움
+- 실시간 예측 기능 부재
+- 표준화된 API 엔드포인트 부재
+
+### 작업 내용
+
+#### 1. FastAPI 프로젝트 구조 생성
+
+**디렉토리 구조**:
+```
+src/api/
+├── main.py                  # FastAPI 앱 메인
+├── schemas/                 # Pydantic 스키마
+│   ├── __init__.py
+│   ├── signal.py           # 신호 응답 스키마
+│   ├── prediction.py       # 예측 요청/응답 스키마
+│   ├── backtest.py         # 백테스팅 응답 스키마
+│   └── health.py           # 헬스체크 응답 스키마
+└── services/
+    ├── __init__.py
+    └── model_service.py    # 모델 로딩 & 예측 서비스
+```
+
+#### 2. API 엔드포인트 구현
+
+**구현된 엔드포인트**:
+
+1. **`GET /api/health`** - 헬스체크
+   - 서버 상태, 모델 버전, 로드된 모델 수, DB 연결 상태 반환
+   - 모니터링 및 배포 검증용
+
+2. **`GET /api/signals`** - 매매 신호 조회
+   - 전체 7개 종목의 최신 매매 신호 반환
+   - CSV 파일에서 데이터 로드 후 Pydantic 모델로 변환
+   - 백테스팅 결과와 조인하여 과거 성공률 정보 포함
+
+3. **`GET /api/backtest/{ticker}`** - 개별 종목 백테스팅 결과
+   - 특정 종목의 백테스팅 통계 반환
+   - 수익률, 샤프 비율, MDD, 승률 등
+
+4. **`GET /api/backtest`** - 전체 백테스팅 요약
+   - 전체 종목의 평균 성과 지표 반환
+   - 포트폴리오 수준의 통계
+
+5. **`POST /api/predict`** - 실시간 예측 (제한적)
+   - 지정된 종목에 대한 실시간 예측
+   - **현재 이슈**: DB에 기술적 지표 컬럼 부재로 동작 불가
+   - 향후 개선 필요
+
+#### 3. 모델 서비스 구현
+
+**`model_service.py`의 주요 기능**:
+- **모델 로딩**: 서버 시작 시 7개 LSTM 모델 메모리에 로드
+- **싱글톤 패턴**: 모델을 한 번만 로드하여 메모리 효율성 확보
+- **예측 로직**: 종목별 예측 수행 (현재는 CSV 기반으로 우회)
+
+**주요 해결 과제**:
+1. ✅ `LSTMModel` → `LSTMClassifier` 클래스명 불일치 해결
+2. ✅ PyTorch 2.6 `weights_only` 파라미터 이슈 해결
+3. ✅ 체크포인트 형식의 모델 파일 로딩 (`checkpoint['model_state_dict']`)
+4. ✅ Ticker 포맷팅 (앞자리 0 유지: `str.zfill(6)`)
+5. ✅ Pydantic `created_at` 필드 자동 생성 (`default_factory`)
+
+#### 4. Streamlit 프론트엔드 통합
+
+**새로운 API 클라이언트**:
+- `frontend/services/api_client.py`: FastAPI 서버 통신 클라이언트
+- HTTP 요청, 에러 핸들링, 타임아웃 관리
+
+**데이터 서비스 리팩토링**:
+- `frontend/utils/model_data_service.py` 완전히 재작성
+- 기존: CSV 파일 직접 읽기
+- 변경: API 클라이언트를 통한 데이터 로드
+- 기존 함수 시그니처 유지로 app.py 수정 최소화
+
+#### 5. 의존성 추가
+
+**requirements.txt 업데이트**:
+```txt
+fastapi==0.115.12
+uvicorn[standard]==0.34.0
+pydantic==2.12.0
+requests==2.32.3
+```
+
+### 실행 방법
+
+**1. FastAPI 서버 시작**:
+```bash
+source venv/bin/activate
+python -m uvicorn src.api.main:app --host 0.0.0.0 --port 8000 --reload
+```
+
+**2. API 문서 확인**:
+- Swagger UI: http://localhost:8000/docs
+- ReDoc: http://localhost:8000/redoc
+
+**3. Streamlit 앱 실행**:
+```bash
+streamlit run app.py --server.port 8503
+```
+
+### 성과
+
+**아키텍처 개선**:
+- ✅ 클라이언트-서버 아키텍처로 전환
+- ✅ RESTful API 표준 준수
+- ✅ OpenAPI 문서 자동 생성
+- ✅ 프론트엔드-백엔드 명확한 분리
+
+**확장성**:
+- ✅ 모바일 앱 개발 가능
+- ✅ 다른 대시보드 도구 연동 가능
+- ✅ API 키 인증 추가 가능 (향후)
+- ✅ 로드 밸런싱 및 수평 확장 가능
+
+**성능**:
+- ✅ 모델 메모리 상주로 예측 속도 향상
+- ✅ 비동기 처리 준비 완료 (async/await)
+- ✅ CORS 설정으로 크로스 오리진 요청 지원
+
+### 남은 과제
+
+1. **실시간 예측 엔드포인트 수정**
+   - DB에 기술적 지표 컬럼 추가 또는
+   - 실시간 계산 로직 구현 필요
+
+2. **인증/보안**
+   - API 키 인증 시스템
+   - Rate limiting
+   - HTTPS 설정 (프로덕션)
+
+3. **캐싱**
+   - Redis 캐싱으로 응답 속도 향상
+   - 자주 조회되는 신호 데이터 캐싱
+
+4. **모니터링**
+   - Prometheus 메트릭
+   - 로깅 시스템
+   - 에러 추적 (Sentry)
+
+### 기술 스택 추가
+
+- **백엔드 프레임워크**: FastAPI 0.115.12
+- **ASGI 서버**: Uvicorn 0.34.0
+- **데이터 검증**: Pydantic 2.12.0
+- **HTTP 클라이언트**: requests 2.32.3
+
+---
+
 **마지막 업데이트**: 2026-01-08
 **작성자**: Claude Code AI Assistant

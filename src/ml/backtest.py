@@ -38,16 +38,28 @@ plt.rcParams['axes.unicode_minus'] = False
 class Backtester:
     """백테스팅 시스템"""
 
-    def __init__(self, predictor, initial_capital=10000000, transaction_cost=0.0015):
+    def __init__(self, predictor, initial_capital=10000000, transaction_cost=0.0015,
+                 stop_loss=-0.05, take_profit=0.10, trailing_stop=0.20,
+                 buy_threshold=0.5, sell_threshold=0.4):
         """
         Args:
             predictor: StockPredictor 인스턴스
             initial_capital: 초기 자본금 (기본: 1000만원)
             transaction_cost: 거래 비용 (기본: 0.15% - 증권사 수수료 + 세금)
+            stop_loss: 손절 비율 (기본: -5%)
+            take_profit: 익절 비율 (기본: +10%)
+            trailing_stop: 트레일링 스톱 비율 (기본: -20% from peak)
+            buy_threshold: 매수 확률 임계값 (기본: 0.5)
+            sell_threshold: 매도 확률 임계값 (기본: 0.4, 히스테리시스)
         """
         self.predictor = predictor
         self.initial_capital = initial_capital
         self.transaction_cost = transaction_cost
+        self.stop_loss = stop_loss
+        self.take_profit = take_profit
+        self.trailing_stop = trailing_stop
+        self.buy_threshold = buy_threshold
+        self.sell_threshold = sell_threshold
         self.reset()
 
     def reset(self):
@@ -57,6 +69,7 @@ class Backtester:
         self.portfolio_value = []
         self.trades = []  # 거래 기록
         self.current_position = None  # 현재 포지션 (buy_price, buy_date, shares)
+        self.highest_price = 0  # 트레일링 스톱을 위한 고점 추적
 
     def calculate_metrics(self, df_results):
         """
@@ -161,8 +174,71 @@ class Backtester:
                 signal = 0
                 probability = 0.5
 
-            # 거래 실행
-            if signal == 1 and self.current_position is None:
+            # === Phase 3: 리스크 관리 매매 로직 ===
+
+            # 포지션이 있을 경우: 손절/익절/트레일링 스톱/히스테리시스 매도 신호 체크
+            if self.current_position is not None:
+                # 고점 업데이트 (트레일링 스톱용)
+                if current_price > self.highest_price:
+                    self.highest_price = current_price
+
+                # 수익률 계산
+                profit_rate_calc = (current_price - self.current_position['buy_price']) / self.current_position['buy_price']
+
+                should_sell = False
+                sell_reason = ""
+
+                # 1. 손절 체크 (-5%)
+                if profit_rate_calc <= self.stop_loss:
+                    should_sell = True
+                    sell_reason = "손절"
+
+                # 2. 익절 체크 (+10%)
+                elif profit_rate_calc >= self.take_profit:
+                    should_sell = True
+                    sell_reason = "익절"
+
+                # 3. 트레일링 스톱 체크 (고점 대비 -20%)
+                elif self.highest_price > 0 and current_price < self.highest_price * (1 - self.trailing_stop):
+                    should_sell = True
+                    sell_reason = "트레일링 스톱"
+
+                # 4. 히스테리시스 매도 신호 (probability < 0.4)
+                elif probability < self.sell_threshold:
+                    should_sell = True
+                    sell_reason = "매도 신호"
+
+                # 매도 실행
+                if should_sell:
+                    revenue = self.holdings * current_price * (1 - self.transaction_cost)
+                    self.cash += revenue
+
+                    # 거래 기록
+                    profit = revenue - self.current_position['cost']
+                    profit_rate = (profit / self.current_position['cost']) * 100
+
+                    self.trades.append({
+                        'buy_date': self.current_position['buy_date'],
+                        'sell_date': current_date,
+                        'buy_price': self.current_position['buy_price'],
+                        'sell_price': current_price,
+                        'shares': self.holdings,
+                        'cost': self.current_position['cost'],
+                        'revenue': revenue,
+                        'profit': profit,
+                        'profit_rate': profit_rate,
+                        'reason': sell_reason
+                    })
+
+                    logger.info(f"[매도-{sell_reason}] {current_date} | 가격: {current_price:,}원 | "
+                               f"수량: {self.holdings}주 | 수익: {profit:,.0f}원 ({profit_rate:.2f}%)")
+
+                    self.holdings = 0
+                    self.current_position = None
+                    self.highest_price = 0
+
+            # 포지션이 없을 경우: 매수 신호 체크 (probability >= 0.5)
+            elif self.current_position is None and probability >= self.buy_threshold:
                 # 매수 신호 & 포지션 없음 → 매수
                 shares_to_buy = int(self.cash / (current_price * (1 + self.transaction_cost)))
                 if shares_to_buy > 0:
@@ -175,34 +251,9 @@ class Backtester:
                         'shares': shares_to_buy,
                         'cost': cost
                     }
-                    logger.info(f"[매수] {current_date} | 가격: {current_price:,}원 | 수량: {shares_to_buy}주 | 비용: {cost:,.0f}원")
-
-            elif signal == 0 and self.current_position is not None:
-                # 매도 신호 & 포지션 있음 → 매도
-                revenue = self.holdings * current_price * (1 - self.transaction_cost)
-                self.cash += revenue
-
-                # 거래 기록
-                profit = revenue - self.current_position['cost']
-                profit_rate = (profit / self.current_position['cost']) * 100
-
-                self.trades.append({
-                    'buy_date': self.current_position['buy_date'],
-                    'sell_date': current_date,
-                    'buy_price': self.current_position['buy_price'],
-                    'sell_price': current_price,
-                    'shares': self.holdings,
-                    'cost': self.current_position['cost'],
-                    'revenue': revenue,
-                    'profit': profit,
-                    'profit_rate': profit_rate
-                })
-
-                logger.info(f"[매도] {current_date} | 가격: {current_price:,}원 | 수량: {self.holdings}주 | "
-                           f"수익: {profit:,.0f}원 ({profit_rate:.2f}%)")
-
-                self.holdings = 0
-                self.current_position = None
+                    self.highest_price = current_price  # 고점 초기화
+                    logger.info(f"[매수] {current_date} | 가격: {current_price:,}원 | 수량: {shares_to_buy}주 | "
+                               f"비용: {cost:,.0f}원 | 확률: {probability:.3f}")
 
             # 포트폴리오 가치 계산
             if self.current_position is not None:
@@ -241,13 +292,15 @@ class Backtester:
                 'cost': self.current_position['cost'],
                 'revenue': revenue,
                 'profit': profit,
-                'profit_rate': profit_rate
+                'profit_rate': profit_rate,
+                'reason': '강제 매도'
             })
 
             logger.info(f"[강제 매도] {last_date} | 가격: {last_price:,}원 | 수익: {profit:,.0f}원 ({profit_rate:.2f}%)")
 
             self.holdings = 0
             self.current_position = None
+            self.highest_price = 0
 
         df_results = pd.DataFrame(results)
 
