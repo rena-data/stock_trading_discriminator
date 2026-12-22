@@ -241,6 +241,94 @@ class TestPortfolioBacktestEdgeCases:
         with pytest.raises(ValueError, match="probability"):
             run_portfolio_backtest({"A": pd.DataFrame({"close": [100.0, 105.0]})})
 
+        with pytest.raises(ValueError, match="vol_lookback"):
+            run_portfolio_backtest({"A": valid_df}, vol_lookback=1)
+
+    def test_inverse_vol_weights_have_no_lookahead_bias(self) -> None:
+        """Mutating post-warmup prices must not alter inverse-volatility allocation weights."""
+        rng = np.random.default_rng(2025)
+        n_days = 80
+        lookback = 20
+        dates = pd.bdate_range("2025-01-02", periods=n_days)
+
+        rets_a = rng.normal(0.0005, 0.006, size=n_days)
+        rets_a[0] = 0.0
+        rets_b = rng.normal(0.0005, 0.025, size=n_days)
+        rets_b[0] = 0.0
+
+        prices_a = 100.0 * np.cumprod(1.0 + rets_a)
+        prices_b = 100.0 * np.cumprod(1.0 + rets_b)
+
+        baseline_res = run_portfolio_backtest(
+            {
+                "A": _make_stock_df(prices_a.tolist(), [0.9] * n_days, dates),
+                "B": _make_stock_df(prices_b.tolist(), [0.9] * n_days, dates),
+            },
+            weight_mode="inverse_vol",
+            vol_lookback=lookback,
+        )
+
+        # Severely mutate late-period prices for stock A (index >= lookback)
+        mutated_prices_a = prices_a.copy()
+        for idx in range(lookback, n_days):
+            mutated_prices_a[idx] = mutated_prices_a[idx - 1] * (1.20 if idx % 2 == 0 else 0.82)
+
+        mutated_res = run_portfolio_backtest(
+            {
+                "A": _make_stock_df(mutated_prices_a.tolist(), [0.9] * n_days, dates),
+                "B": _make_stock_df(prices_b.tolist(), [0.9] * n_days, dates),
+            },
+            weight_mode="inverse_vol",
+            vol_lookback=lookback,
+        )
+
+        assert baseline_res["warmup_periods"] == lookback
+        assert baseline_res["weights"] == pytest.approx(mutated_res["weights"], rel=0.0, abs=1e-12)
+        assert baseline_res["weights"]["A"] > baseline_res["weights"]["B"]
+
+        # No trades may execute before the warm-up window finishes
+        trade_start = dates[lookback]
+        for trade in baseline_res["trades"] + mutated_res["trades"]:
+            assert pd.Timestamp(trade["buy_date"]) >= trade_start
+
+    def test_missing_dates_never_trigger_trade_execution(self) -> None:
+        """Missing calendar dates for a stock must not trigger synthetic buy/sell trades."""
+        all_dates = pd.bdate_range("2025-01-02", periods=8)
+        observed_b_idx = [0, 1, 4, 6, 7]
+        missing_b_dates = {all_dates[i] for i in range(8) if i not in observed_b_idx}
+        observed_b_dates = all_dates[observed_b_idx]
+
+        stock_a = _make_stock_df(
+            [100.0, 102.0, 104.0, 103.0, 105.0, 107.0, 106.0, 109.0],
+            [0.9, 0.9, 0.2, 0.9, 0.9, 0.2, 0.9, 0.9],
+            all_dates,
+        )
+        # Stock B has alternating signals that would trade on D2/D3/D5 if forward-filled
+        stock_b = _make_stock_df(
+            [50.0, 52.0, 56.0, 54.0, 60.0],
+            [0.9, 0.1, 0.9, 0.1, 0.9],
+            observed_b_dates,
+        )
+
+        result = run_portfolio_backtest(
+            {"A": stock_a, "B": stock_b},
+            weight_mode="equal",
+            stop_loss=None,
+            take_profit=None,
+            trailing_stop=None,
+        )
+
+        b_trades = [t for t in result["trades"] if t["ticker"] == "B"]
+        assert len(b_trades) >= 2
+        for trade in b_trades:
+            assert pd.Timestamp(trade["buy_date"]) not in missing_b_dates
+            assert pd.Timestamp(trade["sell_date"]) not in missing_b_dates
+            assert pd.Timestamp(trade["buy_date"]) in set(observed_b_dates)
+            assert pd.Timestamp(trade["sell_date"]) in set(observed_b_dates)
+
+        assert len(result["equity_curve"]) == 8
+        assert np.isfinite(result["equity_curve"]["portfolio_value"].to_numpy()).all()
+
 
 class TestSemiconductorDemoUniverse:
     """Verify the 7-stock semiconductor demo universe integrates cleanly."""
