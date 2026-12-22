@@ -8,24 +8,25 @@
 - frontend/services: API 클라이언트 (향후 FastAPI 연동)
 """
 
-import streamlit as st
 import pandas as pd
+import streamlit as st
+
+from frontend.components.backtest_simulator import render_backtest_simulator
+from frontend.components.comparison_table import render_comparison_table
+from frontend.components.filter_section import render_filters
+from frontend.components.footer import render_footer
 
 # 컴포넌트 import
 from frontend.components.header import render_header, render_update_time_and_status
 from frontend.components.market_status import render_market_indices
-from frontend.components.news_section import render_news_section
-from frontend.components.filter_section import render_filters
 from frontend.components.metrics_cards import render_metrics_cards
-from frontend.components.comparison_table import render_comparison_table
-from frontend.components.signal_card import render_signal_cards
+from frontend.components.news_section import render_news_section
 from frontend.components.sidebar import render_sidebar
-from frontend.components.footer import render_footer
+from frontend.components.signal_card import render_signal_cards
 
 # 유틸리티 import
 from frontend.utils.market_utils import get_market_status
 from frontend.utils.mock_data import generate_market_indices, generate_mock_signals
-
 
 # ========== 페이지 설정 ==========
 st.set_page_config(
@@ -132,7 +133,9 @@ def render_tabs_with_signals(df_filtered: pd.DataFrame):
     Args:
         df_filtered: 필터링된 데이터프레임
     """
-    tab1, tab2, tab3 = st.tabs(["📋 전체 신호", "🟢 매수 추천", "🔴 매도 추천"])
+    tab1, tab2, tab3, tab4 = st.tabs(
+        ["📋 전체 신호", "🟢 매수 추천", "🔴 매도 추천", "🎛️ 실전 백테스트 시뮬레이터"]
+    )
 
     with tab1:
         render_signal_cards(df_filtered)
@@ -160,6 +163,9 @@ def render_tabs_with_signals(df_filtered: pd.DataFrame):
             # enumerate로 새로운 인덱스 생성 + 탭 접두사로 고유성 보장
             for new_idx, (idx, row) in enumerate(df_sell.iterrows()):
                 render_signal_card(row, f"tab3_{new_idx}")
+
+    with tab4:
+        render_backtest_simulator()
 
 
 if __name__ == "__main__":
