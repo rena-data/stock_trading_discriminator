@@ -24,10 +24,10 @@ TICKERS = {
     '403870': 'HPSP'
 }
 
-def aggregate_backtest_results():
+def aggregate_backtest_results(backtest_dir: Path | str = Path("src/ml/backtests")):
     """개별 백테스팅 결과를 집계하여 요약 파일 생성"""
 
-    backtest_dir = Path("src/ml/backtests")
+    backtest_dir = Path(backtest_dir)
     results = []
 
     print("=" * 80)
@@ -51,10 +51,6 @@ def aggregate_backtest_results():
         # 통계 계산
         initial_capital = 10_000_000  # 초기 자본금
 
-        # 마지막 거래의 최종 자산 계산
-        # 마지막 거래의 cost는 마지막 매수 비용, revenue는 매도 수익
-        final_trade = trades_df.iloc[-1]
-
         # 전체 수익 계산 (모든 거래의 profit 합산)
         total_profit = trades_df['profit'].sum()
         final_value = initial_capital + total_profit
@@ -69,7 +65,6 @@ def aggregate_backtest_results():
         losing_trades = trades_df[trades_df['profit'] < 0]
 
         win_count = len(winning_trades)
-        loss_count = len(losing_trades)
         win_rate = (win_count / total_trades * 100) if total_trades > 0 else 0
 
         # 평균 수익/손실
@@ -141,10 +136,12 @@ def aggregate_backtest_results():
     print()
     print("Phase 3 백테스팅 요약:")
     print("-" * 80)
-    print(f"평균 수익률: {summary_df['total_return'].mean():.2f}%")
-    print(f"평균 거래 횟수: {summary_df['total_trades'].mean():.1f}회")
-    print(f"평균 승률: {summary_df['win_rate'].mean():.1f}%")
+    if len(summary_df) > 0:
+        print(f"평균 수익률: {summary_df['total_return'].mean():.2f}%")
+        print(f"평균 거래 횟수: {summary_df['total_trades'].mean():.1f}회")
+        print(f"평균 승률: {summary_df['win_rate'].mean():.1f}%")
     print("-" * 80)
+    return summary_df
 
 if __name__ == "__main__":
     aggregate_backtest_results()

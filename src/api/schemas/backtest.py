@@ -2,8 +2,9 @@
 백테스팅 관련 스키마
 """
 
-from pydantic import BaseModel, Field
 from typing import Optional
+
+from pydantic import BaseModel, Field
 
 
 class BacktestResponse(BaseModel):
@@ -13,8 +14,8 @@ class BacktestResponse(BaseModel):
     initial_capital: float = Field(..., description="초기 자본")
     final_value: float = Field(..., description="최종 자산")
     total_return: float = Field(..., description="총 수익률 (%)")
-    sharpe_ratio: float = Field(..., description="샤프 비율")
-    max_drawdown: float = Field(..., description="최대 낙폭 (%)")
+    sharpe_ratio: Optional[float] = Field(None, description="샤프 비율")
+    max_drawdown: Optional[float] = Field(None, description="최대 낙폭 (%)")
     total_trades: int = Field(..., description="총 거래 횟수")
     win_rate: float = Field(..., description="승률 (%)")
     avg_profit: float = Field(..., description="평균 수익")
@@ -41,9 +42,9 @@ class BacktestResponse(BaseModel):
 class BacktestSummaryResponse(BaseModel):
     """백테스팅 요약 응답 스키마 (전체)"""
     total_stocks: int = Field(..., description="총 종목 수")
-    avg_return: float = Field(..., description="평균 수익률 (%)")
-    avg_sharpe: float = Field(..., description="평균 샤프 비율")
-    avg_mdd: float = Field(..., description="평균 MDD (%)")
+    avg_return: Optional[float] = Field(None, description="평균 수익률 (%)")
+    avg_sharpe: Optional[float] = Field(None, description="평균 샤프 비율")
+    avg_mdd: Optional[float] = Field(None, description="평균 MDD (%)")
     profitable_stocks: int = Field(..., description="수익 종목 수")
     win_rate: float = Field(..., description="승률 (%)")
 

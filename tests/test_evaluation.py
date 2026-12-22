@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import math
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -14,6 +16,8 @@ from src.backtesting import (
     generate_walk_forward_splits,
     run_realistic_backtest,
 )
+from src.evaluation import safe_finite_mean, sanitize_optional_float
+from src.ml.aggregate_backtest_results import aggregate_backtest_results
 
 
 class TestWalkForwardSplits:
@@ -240,6 +244,52 @@ class TestRealisticBacktest:
             result.config.initial_capital + realized_profit
         )
 
+    def test_force_close_end_false_tracks_open_position_transaction_costs(self) -> None:
+        prices = [100.0, 102.0, 104.0, 106.0]
+        probs = [0.9, 0.8, 0.8, 0.8]
+
+        cfg = BacktestConfig(
+            initial_capital=1_000_000.0,
+            commission_rate=0.00015,
+            sell_tax_rate=0.0018,
+            slippage_rate=0.0005,
+            stop_loss=None,
+            take_profit=None,
+            trailing_stop=None,
+            force_close_end=False,
+        )
+        result = run_realistic_backtest(prices, probs, config=cfg)
+
+        # Position remains open at the end -> closed-trade stats stay at 0
+        assert result.trades == []
+        assert result.metrics["total_trades"] == 0
+        assert result.metrics["win_rate_pct"] == pytest.approx(0.0)
+        assert result.metrics["profit_factor"] == pytest.approx(0.0)
+
+        # Entry execution commission + slippage must still be counted in total_transaction_costs
+        exec_buy_price = 100.0 * (1.0 + cfg.slippage_rate)
+        unit_cost = exec_buy_price * (1.0 + cfg.commission_rate)
+        shares = float(int(cfg.initial_capital // unit_cost))
+        expected_buy_fee = shares * exec_buy_price * cfg.commission_rate
+        expected_buy_slippage = shares * (exec_buy_price - 100.0)
+        expected_tx_costs = expected_buy_fee + expected_buy_slippage
+
+        assert result.metrics["total_transaction_costs"] > 0.0
+        assert result.metrics["total_transaction_costs"] == pytest.approx(expected_tx_costs)
+
+        # Also verify closed trade + still-open position accumulates both costs
+        mixed_prices = [100.0, 110.0, 105.0, 108.0]
+        mixed_probs = [0.9, 0.1, 0.9, 0.8]
+        mixed_result = run_realistic_backtest(mixed_prices, mixed_probs, config=cfg)
+
+        assert len(mixed_result.trades) == 1
+        assert mixed_result.metrics["total_trades"] == 1
+        assert mixed_result.metrics["win_rate_pct"] == pytest.approx(100.0)
+        assert (
+            mixed_result.metrics["total_transaction_costs"]
+            > mixed_result.trades[0]["total_transaction_costs"]
+        )
+
 
 class TestPerformanceMetrics:
     """Verify deterministic math for Total Return, CAGR, Sharpe, MDD, and Buy & Hold."""
@@ -299,3 +349,95 @@ class TestPerformanceMetrics:
         assert metrics["max_drawdown_pct"] == pytest.approx(0.0)
         assert metrics["total_trades"] == 0
         assert metrics["profit_factor"] == pytest.approx(0.0)
+
+
+class TestMissingAndNonFiniteMetrics:
+    """Verify NaN/non-finite metric sanitization for CSV aggregation and JSON responses."""
+
+    def test_sanitize_optional_float_and_safe_finite_mean(self) -> None:
+        assert sanitize_optional_float(None) is None
+        assert sanitize_optional_float(float("nan")) is None
+        assert sanitize_optional_float(np.nan) is None
+        assert sanitize_optional_float(pd.NA) is None
+        assert sanitize_optional_float(float("inf")) is None
+        assert sanitize_optional_float(float("-inf")) is None
+        assert sanitize_optional_float(np.float64(1.25)) == pytest.approx(1.25)
+        assert sanitize_optional_float(0.0) == pytest.approx(0.0)
+
+        assert safe_finite_mean([1.0, float("nan"), float("inf"), 3.0]) == pytest.approx(2.0)
+        assert safe_finite_mean([float("nan"), float("-inf"), None]) is None
+        assert safe_finite_mean([]) is None
+
+    def test_aggregate_missing_results_csv_produces_json_safe_sanitized_metrics(
+        self, tmp_path: Path
+    ) -> None:
+        # 005930 has both trades and backtest results CSV
+        pd.DataFrame(
+            [
+                {
+                    "buy_date": "2025-01-01",
+                    "sell_date": "2025-01-05",
+                    "profit": 500_000.0,
+                    "total_transaction_costs": 25_000.0,
+                }
+            ]
+        ).to_csv(tmp_path / "005930_trades.csv", index=False)
+        pd.DataFrame(
+            {
+                "price": [100.0, 105.0, 102.0, 108.0],
+                "portfolio_value": [10_000_000.0, 10_300_000.0, 10_100_000.0, 10_500_000.0],
+            }
+        ).to_csv(tmp_path / "005930_backtest_results.csv", index=False)
+
+        # 000660 has trades CSV only (no results CSV -> NaN sharpe_ratio & max_drawdown in CSV)
+        pd.DataFrame(
+            [
+                {
+                    "buy_date": "2025-01-01",
+                    "sell_date": "2025-01-05",
+                    "profit": -200_000.0,
+                    "total_transaction_costs": 20_000.0,
+                }
+            ]
+        ).to_csv(tmp_path / "000660_trades.csv", index=False)
+
+        aggregate_backtest_results(backtest_dir=tmp_path)
+
+        summary_df = pd.read_csv(tmp_path / "backtest_summary.csv", dtype={"ticker": str})
+        summary_df["ticker"] = summary_df["ticker"].str.zfill(6)
+
+        missing_row = summary_df[summary_df["ticker"] == "000660"].iloc[0]
+        present_row = summary_df[summary_df["ticker"] == "005930"].iloc[0]
+
+        # Raw CSV read yields NaN for missing metrics; sanitization converts them to None
+        assert pd.isna(missing_row["sharpe_ratio"])
+        assert pd.isna(missing_row["max_drawdown"])
+
+        item_payload = {
+            "ticker": str(missing_row["ticker"]),
+            "sharpe_ratio": sanitize_optional_float(missing_row.get("sharpe_ratio")),
+            "max_drawdown": sanitize_optional_float(missing_row.get("max_drawdown")),
+        }
+        assert item_payload["sharpe_ratio"] is None
+        assert item_payload["max_drawdown"] is None
+        # Must serialize cleanly with strict JSON (allow_nan=False, matching FastAPI/Starlette)
+        json.dumps(item_payload, allow_nan=False)
+
+        summary_payload = {
+            "avg_return": safe_finite_mean(summary_df["total_return"]),
+            "avg_sharpe": safe_finite_mean(summary_df["sharpe_ratio"]),
+            "avg_mdd": safe_finite_mean(summary_df["max_drawdown"]),
+        }
+        assert summary_payload["avg_sharpe"] == pytest.approx(float(present_row["sharpe_ratio"]))
+        assert summary_payload["avg_mdd"] == pytest.approx(float(present_row["max_drawdown"]))
+        json.dumps(summary_payload, allow_nan=False)
+
+        # When every row lacks a results CSV, summary averages sanitize to None (not NaN)
+        only_missing_df = summary_df[summary_df["ticker"] == "000660"]
+        all_missing_payload = {
+            "avg_sharpe": safe_finite_mean(only_missing_df["sharpe_ratio"]),
+            "avg_mdd": safe_finite_mean(only_missing_df["max_drawdown"]),
+        }
+        assert all_missing_payload["avg_sharpe"] is None
+        assert all_missing_payload["avg_mdd"] is None
+        json.dumps(all_missing_payload, allow_nan=False)

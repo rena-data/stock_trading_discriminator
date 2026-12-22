@@ -12,6 +12,7 @@ backtesting pitfalls:
 
 from __future__ import annotations
 
+import math
 from dataclasses import asdict, dataclass
 from typing import Any, Literal, Sequence
 
@@ -244,6 +245,26 @@ def _compute_series_stats(
     return total_return_pct, cagr_pct, sharpe_ratio, max_drawdown_pct
 
 
+def sanitize_optional_float(value: Any) -> float | None:
+    """Convert a scalar value to a finite Python float, or None if missing/non-finite."""
+    if value is None or pd.isna(value):
+        return None
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return None
+    return numeric if math.isfinite(numeric) else None
+
+
+def safe_finite_mean(values: pd.Series | Sequence[Any]) -> float | None:
+    """Compute the mean of finite numeric values, returning None when none exist."""
+    series = pd.to_numeric(pd.Series(values), errors="coerce").dropna()
+    finite = series[np.isfinite(series)]
+    if finite.empty:
+        return None
+    return sanitize_optional_float(finite.mean())
+
+
 def compute_performance_metrics(
     equity_curve: Sequence[float] | np.ndarray | pd.Series,
     benchmark_prices: Sequence[float] | np.ndarray | pd.Series | None = None,
@@ -251,6 +272,7 @@ def compute_performance_metrics(
     initial_capital: float | None = None,
     periods_per_year: int = 252,
     risk_free_rate: float = 0.0,
+    total_transaction_costs: float | None = None,
 ) -> dict[str, float | int]:
     """Compute risk-adjusted strategy metrics and Buy & Hold benchmark comparisons.
 
@@ -304,7 +326,7 @@ def compute_performance_metrics(
         else:
             profit_factor = 0.0
 
-        total_transaction_costs = float(
+        resolved_tx_costs = float(
             sum(float(t.get("total_transaction_costs", 0.0)) for t in trade_list)
         )
     else:
@@ -313,7 +335,10 @@ def compute_performance_metrics(
         avg_win = 0.0
         avg_loss = 0.0
         profit_factor = 0.0
-        total_transaction_costs = 0.0
+        resolved_tx_costs = 0.0
+
+    if total_transaction_costs is not None:
+        resolved_tx_costs = float(total_transaction_costs)
 
     metrics: dict[str, float | int] = {
         "initial_capital": start_cap,
@@ -328,7 +353,7 @@ def compute_performance_metrics(
         "avg_trade_profit": avg_trade_profit,
         "avg_win": avg_win,
         "avg_loss": avg_loss,
-        "total_transaction_costs": total_transaction_costs,
+        "total_transaction_costs": resolved_tx_costs,
     }
 
     if benchmark_prices is not None:
@@ -480,12 +505,13 @@ def run_realistic_backtest(
     holdings = 0.0
     position: dict[str, Any] | None = None
     highest_price = 0.0
+    accumulated_tx_costs = 0.0
 
     trades: list[dict[str, Any]] = []
     rows: list[dict[str, Any]] = []
 
     def _close_position(sell_date: Any, market_price: float, reason: str) -> None:
-        nonlocal cash, holdings, position, highest_price
+        nonlocal cash, holdings, position, highest_price, accumulated_tx_costs
         assert position is not None
 
         exec_sell_price = market_price * (1.0 - cfg.slippage_rate)
@@ -496,6 +522,7 @@ def run_realistic_backtest(
         sell_slippage = holdings * (market_price - exec_sell_price)
 
         cash += net_revenue
+        accumulated_tx_costs += sell_fee + sell_tax + sell_slippage
         profit = net_revenue - position["cost"]
         profit_rate = (profit / position["cost"]) * 100.0
         slippage_cost = position["buy_slippage"] + sell_slippage
@@ -569,6 +596,7 @@ def run_realistic_backtest(
                 buy_slippage = shares_to_buy * (exec_buy_price - market_price)
 
                 cash -= total_cost
+                accumulated_tx_costs += buy_fee + buy_slippage
                 holdings = shares_to_buy
                 position = {
                     "buy_date": current_date,
@@ -613,6 +641,7 @@ def run_realistic_backtest(
         initial_capital=cfg.initial_capital,
         periods_per_year=cfg.periods_per_year,
         risk_free_rate=cfg.risk_free_rate,
+        total_transaction_costs=accumulated_tx_costs,
     )
 
     return BacktestResult(
