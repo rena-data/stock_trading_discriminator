@@ -21,6 +21,7 @@ from frontend.components.header import render_header, render_update_time_and_sta
 from frontend.components.market_status import render_market_indices
 from frontend.components.metrics_cards import render_metrics_cards
 from frontend.components.news_section import render_news_section
+from frontend.components.portfolio_backtest_panel import render_portfolio_backtest_panel
 from frontend.components.sidebar import render_sidebar
 from frontend.components.signal_card import render_signal_cards
 
@@ -133,8 +134,14 @@ def render_tabs_with_signals(df_filtered: pd.DataFrame):
     Args:
         df_filtered: 필터링된 데이터프레임
     """
-    tab1, tab2, tab3, tab4 = st.tabs(
-        ["📋 전체 신호", "🟢 매수 추천", "🔴 매도 추천", "🎛️ 실전 백테스트 시뮬레이터"]
+    tab1, tab2, tab3, tab4, tab5 = st.tabs(
+        [
+            "📋 전체 신호",
+            "🟢 매수 추천",
+            "🔴 매도 추천",
+            "🎛️ 실전 백테스트 시뮬레이터",
+            "📊 7종목 포트폴리오 비교",
+        ]
     )
 
     with tab1:
@@ -166,6 +173,9 @@ def render_tabs_with_signals(df_filtered: pd.DataFrame):
 
     with tab4:
         render_backtest_simulator()
+
+    with tab5:
+        render_portfolio_backtest_panel()
 
 
 if __name__ == "__main__":
