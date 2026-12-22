@@ -23,8 +23,12 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 
 from src.database.db_setup import get_session
 from src.database.models import KRStock
+from src.evaluation import (
+    BacktestConfig,
+    compute_performance_metrics,
+    run_realistic_backtest,
+)
 from src.ml.predict import StockPredictor
-from src.utils.technical_indicators import add_all_technical_indicators
 
 # 로깅 설정
 logging.basicConfig(level=logging.INFO)
@@ -38,23 +42,36 @@ plt.rcParams['axes.unicode_minus'] = False
 class Backtester:
     """백테스팅 시스템"""
 
-    def __init__(self, predictor, initial_capital=10000000, transaction_cost=0.0015,
+    def __init__(self, predictor, initial_capital=10000000, transaction_cost=None,
                  stop_loss=-0.05, take_profit=0.10, trailing_stop=0.20,
-                 buy_threshold=0.5, sell_threshold=0.4):
+                 buy_threshold=0.5, sell_threshold=0.4,
+                 commission_rate=0.00015, sell_tax_rate=0.0018,
+                 slippage_rate=0.0005):
         """
         Args:
             predictor: StockPredictor 인스턴스
             initial_capital: 초기 자본금 (기본: 1000만원)
-            transaction_cost: 거래 비용 (기본: 0.15% - 증권사 수수료 + 세금)
+            transaction_cost: 하위 호환용 단일 거래 비용 (지정 시 commission_rate로 적용)
             stop_loss: 손절 비율 (기본: -5%)
             take_profit: 익절 비율 (기본: +10%)
             trailing_stop: 트레일링 스톱 비율 (기본: -20% from peak)
             buy_threshold: 매수 확률 임계값 (기본: 0.5)
             sell_threshold: 매도 확률 임계값 (기본: 0.4, 히스테리시스)
+            commission_rate: 매매 수수료율 (기본: 0.015%)
+            sell_tax_rate: 매도 증권거래세율 (기본: 0.18%)
+            slippage_rate: 체결 슬리피지율 (기본: 0.05%)
         """
         self.predictor = predictor
         self.initial_capital = initial_capital
-        self.transaction_cost = transaction_cost
+        if transaction_cost is not None:
+            self.commission_rate = transaction_cost
+            self.sell_tax_rate = 0.0
+            self.transaction_cost = transaction_cost
+        else:
+            self.commission_rate = commission_rate
+            self.sell_tax_rate = sell_tax_rate
+            self.transaction_cost = commission_rate + sell_tax_rate
+        self.slippage_rate = slippage_rate
         self.stop_loss = stop_loss
         self.take_profit = take_profit
         self.trailing_stop = trailing_stop
@@ -73,7 +90,7 @@ class Backtester:
 
     def calculate_metrics(self, df_results):
         """
-        백테스팅 성과 지표 계산
+        백테스팅 성과 지표 계산 (Buy & Hold 벤치마크 비교 포함)
 
         Args:
             df_results: 백테스팅 결과 DataFrame
@@ -84,59 +101,46 @@ class Backtester:
         if len(df_results) == 0:
             return None
 
-        # 최종 포트폴리오 가치
-        final_value = df_results['portfolio_value'].iloc[-1]
+        benchmark_prices = df_results['price'] if 'price' in df_results.columns else None
+        eval_metrics = compute_performance_metrics(
+            equity_curve=df_results['portfolio_value'],
+            benchmark_prices=benchmark_prices,
+            trades=self.trades,
+            initial_capital=self.initial_capital,
+        )
 
-        # 총 수익률
-        total_return = (final_value - self.initial_capital) / self.initial_capital * 100
-
-        # 일별 수익률 계산
-        df_results['daily_return'] = df_results['portfolio_value'].pct_change()
-
-        # 샤프 비율 (연율화, 무위험 수익률 0% 가정)
-        daily_returns = df_results['daily_return'].dropna()
-        if len(daily_returns) > 0 and daily_returns.std() != 0:
-            sharpe_ratio = np.sqrt(252) * (daily_returns.mean() / daily_returns.std())
-        else:
-            sharpe_ratio = 0
-
-        # 최대 낙폭 (MDD) 계산
-        cumulative_max = df_results['portfolio_value'].cummax()
-        drawdown = (df_results['portfolio_value'] - cumulative_max) / cumulative_max * 100
-        max_drawdown = drawdown.min()
-
-        # 거래 통계
-        trades_df = pd.DataFrame(self.trades)
-        if len(trades_df) > 0:
-            winning_trades = trades_df[trades_df['profit'] > 0]
-            losing_trades = trades_df[trades_df['profit'] < 0]
-
-            win_rate = len(winning_trades) / len(trades_df) * 100
-            avg_profit = trades_df['profit'].mean()
-            avg_win = winning_trades['profit'].mean() if len(winning_trades) > 0 else 0
-            avg_loss = losing_trades['profit'].mean() if len(losing_trades) > 0 else 0
-        else:
-            win_rate = 0
-            avg_profit = 0
-            avg_win = 0
-            avg_loss = 0
-
-        return {
-            'initial_capital': self.initial_capital,
-            'final_value': final_value,
-            'total_return': total_return,
-            'sharpe_ratio': sharpe_ratio,
-            'max_drawdown': max_drawdown,
-            'total_trades': len(self.trades),
-            'win_rate': win_rate,
-            'avg_profit': avg_profit,
-            'avg_win': avg_win,
-            'avg_loss': avg_loss
+        # 기존 키 호환 유지 + Phase 2 확장 지표 병합
+        metrics = {
+            'initial_capital': eval_metrics['initial_capital'],
+            'final_value': eval_metrics['final_value'],
+            'total_return': eval_metrics['total_return_pct'],
+            'cagr_pct': eval_metrics['cagr_pct'],
+            'sharpe_ratio': eval_metrics['sharpe_ratio'],
+            'max_drawdown': eval_metrics['max_drawdown_pct'],
+            'total_trades': eval_metrics['total_trades'],
+            'win_rate': eval_metrics['win_rate_pct'],
+            'profit_factor': eval_metrics['profit_factor'],
+            'avg_profit': eval_metrics['avg_trade_profit'],
+            'avg_win': eval_metrics['avg_win'],
+            'avg_loss': eval_metrics['avg_loss'],
+            'total_transaction_costs': eval_metrics['total_transaction_costs'],
         }
+        for key in (
+            'benchmark_total_return_pct',
+            'benchmark_cagr_pct',
+            'benchmark_sharpe_ratio',
+            'benchmark_max_drawdown_pct',
+            'excess_return_pct',
+            'mdd_delta_pct',
+        ):
+            if key in eval_metrics:
+                metrics[key] = eval_metrics[key]
+
+        return metrics
 
     def run_backtest(self, df, ticker):
         """
-        백테스팅 실행
+        백테스팅 실행 (수수료, 증권거래세, 슬리피지 및 리스크 관리 규칙 반영)
 
         Args:
             df: 주가 데이터프레임 (date, open, high, low, close, volume)
@@ -147,7 +151,11 @@ class Backtester:
         """
         logger.info(f"백테스팅 시작: {ticker}")
         logger.info(f"초기 자본금: {self.initial_capital:,}원")
-        logger.info(f"거래 비용: {self.transaction_cost * 100:.2f}%")
+        logger.info(
+            f"거래 비용: 수수료 {self.commission_rate * 100:.3f}% | "
+            f"매도세 {self.sell_tax_rate * 100:.2f}% | "
+            f"슬리피지 {self.slippage_rate * 100:.2f}%"
+        )
         logger.info(f"데이터 기간: {df['date'].min()} ~ {df['date'].max()}")
         logger.info(f"데이터 개수: {len(df)}개\n")
 
@@ -155,159 +163,49 @@ class Backtester:
 
         # 시퀀스 길이만큼은 예측 불가능
         min_data_length = self.predictor.sequence_length + 60  # 기술적 지표 계산을 위한 여유
+        if len(df) <= min_data_length:
+            return pd.DataFrame()
 
-        results = []
+        eval_slice = df.iloc[min_data_length:].reset_index(drop=True)
+        probabilities = []
 
         for i in range(min_data_length, len(df)):
-            # 현재 시점까지의 데이터
-            current_data = df.iloc[:i+1].copy()
+            current_data = df.iloc[:i + 1].copy()
             current_date = current_data['date'].iloc[-1]
-            current_price = current_data['close'].iloc[-1]
-
-            # 예측 수행
             try:
                 prediction = self.predictor.predict_with_confidence(current_data)
-                signal = prediction['signal']
-                probability = prediction['probability']
+                probability = float(prediction['probability'])
             except Exception as e:
                 logger.warning(f"예측 실패 ({current_date}): {e}")
-                signal = 0
                 probability = 0.5
+            probabilities.append(probability)
 
-            # === Phase 3: 리스크 관리 매매 로직 ===
+        config = BacktestConfig(
+            initial_capital=float(self.initial_capital),
+            commission_rate=float(self.commission_rate),
+            sell_tax_rate=float(self.sell_tax_rate),
+            slippage_rate=float(self.slippage_rate),
+            stop_loss=self.stop_loss,
+            take_profit=self.take_profit,
+            trailing_stop=self.trailing_stop,
+            buy_threshold=float(self.buy_threshold),
+            sell_threshold=float(self.sell_threshold),
+        )
+        bt_result = run_realistic_backtest(
+            prices=eval_slice,
+            probabilities=probabilities,
+            config=config,
+        )
 
-            # 포지션이 있을 경우: 손절/익절/트레일링 스톱/히스테리시스 매도 신호 체크
-            if self.current_position is not None:
-                # 고점 업데이트 (트레일링 스톱용)
-                if current_price > self.highest_price:
-                    self.highest_price = current_price
+        self.trades = bt_result.trades
+        self.portfolio_value = bt_result.equity_curve['portfolio_value'].tolist()
+        self.cash = float(bt_result.equity_curve['cash'].iloc[-1])
+        self.holdings = float(bt_result.equity_curve['holdings'].iloc[-1])
 
-                # 수익률 계산
-                profit_rate_calc = (current_price - self.current_position['buy_price']) / self.current_position['buy_price']
-
-                should_sell = False
-                sell_reason = ""
-
-                # 1. 손절 체크 (-5%)
-                if profit_rate_calc <= self.stop_loss:
-                    should_sell = True
-                    sell_reason = "손절"
-
-                # 2. 익절 체크 (+10%)
-                elif profit_rate_calc >= self.take_profit:
-                    should_sell = True
-                    sell_reason = "익절"
-
-                # 3. 트레일링 스톱 체크 (고점 대비 -20%)
-                elif self.highest_price > 0 and current_price < self.highest_price * (1 - self.trailing_stop):
-                    should_sell = True
-                    sell_reason = "트레일링 스톱"
-
-                # 4. 히스테리시스 매도 신호 (probability < 0.4)
-                elif probability < self.sell_threshold:
-                    should_sell = True
-                    sell_reason = "매도 신호"
-
-                # 매도 실행
-                if should_sell:
-                    revenue = self.holdings * current_price * (1 - self.transaction_cost)
-                    self.cash += revenue
-
-                    # 거래 기록
-                    profit = revenue - self.current_position['cost']
-                    profit_rate = (profit / self.current_position['cost']) * 100
-
-                    self.trades.append({
-                        'buy_date': self.current_position['buy_date'],
-                        'sell_date': current_date,
-                        'buy_price': self.current_position['buy_price'],
-                        'sell_price': current_price,
-                        'shares': self.holdings,
-                        'cost': self.current_position['cost'],
-                        'revenue': revenue,
-                        'profit': profit,
-                        'profit_rate': profit_rate,
-                        'reason': sell_reason
-                    })
-
-                    logger.info(f"[매도-{sell_reason}] {current_date} | 가격: {current_price:,}원 | "
-                               f"수량: {self.holdings}주 | 수익: {profit:,.0f}원 ({profit_rate:.2f}%)")
-
-                    self.holdings = 0
-                    self.current_position = None
-                    self.highest_price = 0
-
-            # 포지션이 없을 경우: 매수 신호 체크 (probability >= 0.5)
-            elif self.current_position is None and probability >= self.buy_threshold:
-                # 매수 신호 & 포지션 없음 → 매수
-                shares_to_buy = int(self.cash / (current_price * (1 + self.transaction_cost)))
-                if shares_to_buy > 0:
-                    cost = shares_to_buy * current_price * (1 + self.transaction_cost)
-                    self.cash -= cost
-                    self.holdings = shares_to_buy
-                    self.current_position = {
-                        'buy_price': current_price,
-                        'buy_date': current_date,
-                        'shares': shares_to_buy,
-                        'cost': cost
-                    }
-                    self.highest_price = current_price  # 고점 초기화
-                    logger.info(f"[매수] {current_date} | 가격: {current_price:,}원 | 수량: {shares_to_buy}주 | "
-                               f"비용: {cost:,.0f}원 | 확률: {probability:.3f}")
-
-            # 포트폴리오 가치 계산
-            if self.current_position is not None:
-                portfolio_value = self.cash + self.holdings * current_price
-            else:
-                portfolio_value = self.cash
-
-            self.portfolio_value.append(portfolio_value)
-
-            results.append({
-                'date': current_date,
-                'price': current_price,
-                'signal': signal,
-                'probability': probability,
-                'cash': self.cash,
-                'holdings': self.holdings,
-                'portfolio_value': portfolio_value
-            })
-
-        # 마지막 포지션 정리 (보유 중인 경우)
-        if self.current_position is not None:
-            last_price = df['close'].iloc[-1]
-            last_date = df['date'].iloc[-1]
-            revenue = self.holdings * last_price * (1 - self.transaction_cost)
-            self.cash += revenue
-
-            profit = revenue - self.current_position['cost']
-            profit_rate = (profit / self.current_position['cost']) * 100
-
-            self.trades.append({
-                'buy_date': self.current_position['buy_date'],
-                'sell_date': last_date,
-                'buy_price': self.current_position['buy_price'],
-                'sell_price': last_price,
-                'shares': self.holdings,
-                'cost': self.current_position['cost'],
-                'revenue': revenue,
-                'profit': profit,
-                'profit_rate': profit_rate,
-                'reason': '강제 매도'
-            })
-
-            logger.info(f"[강제 매도] {last_date} | 가격: {last_price:,}원 | 수익: {profit:,.0f}원 ({profit_rate:.2f}%)")
-
-            self.holdings = 0
-            self.current_position = None
-            self.highest_price = 0
-
-        df_results = pd.DataFrame(results)
-
-        logger.info(f"\n백테스팅 완료")
+        logger.info("\n백테스팅 완료")
         logger.info(f"총 거래 횟수: {len(self.trades)}회")
 
-        return df_results
+        return bt_result.equity_curve
 
     def plot_results(self, df_results, ticker, save_path=None):
         """
@@ -365,8 +263,10 @@ class Backtester:
 
 
 def backtest_stock(ticker, model_path='src/ml/models_v2/005930_lstm_final.pth',
-                   initial_capital=10000000, transaction_cost=0.0015,
-                   db_type='sqlite', save_dir='src/ml/backtests'):
+                   initial_capital=10000000, transaction_cost=None,
+                   db_type='sqlite', save_dir='src/ml/backtests',
+                   commission_rate=0.00015, sell_tax_rate=0.0018,
+                   slippage_rate=0.0005):
     """
     특정 종목 백테스팅
 
@@ -413,7 +313,14 @@ def backtest_stock(ticker, model_path='src/ml/models_v2/005930_lstm_final.pth',
     predictor = StockPredictor(model_path)
 
     # 백테스터 생성
-    backtester = Backtester(predictor, initial_capital, transaction_cost)
+    backtester = Backtester(
+        predictor,
+        initial_capital=initial_capital,
+        transaction_cost=transaction_cost,
+        commission_rate=commission_rate,
+        sell_tax_rate=sell_tax_rate,
+        slippage_rate=slippage_rate,
+    )
 
     # 백테스팅 실행
     df_results = backtester.run_backtest(df, ticker)
@@ -427,11 +334,18 @@ def backtest_stock(ticker, model_path='src/ml/models_v2/005930_lstm_final.pth',
     logger.info(f"=" * 80)
     logger.info(f"초기 자본금: {metrics['initial_capital']:,.0f}원")
     logger.info(f"최종 자산: {metrics['final_value']:,.0f}원")
-    logger.info(f"총 수익률: {metrics['total_return']:.2f}%")
+    logger.info(f"총 수익률: {metrics['total_return']:.2f}% (CAGR: {metrics['cagr_pct']:.2f}%)")
     logger.info(f"샤프 비율: {metrics['sharpe_ratio']:.4f}")
     logger.info(f"최대 낙폭 (MDD): {metrics['max_drawdown']:.2f}%")
+    if 'benchmark_total_return_pct' in metrics:
+        logger.info(
+            f"Buy & Hold 벤치마크: 수익률 {metrics['benchmark_total_return_pct']:.2f}% "
+            f"(초과수익 {metrics['excess_return_pct']:+.2f}%p) | "
+            f"MDD {metrics['benchmark_max_drawdown_pct']:.2f}% "
+            f"(MDD 차이 {metrics['mdd_delta_pct']:+.2f}%p)"
+        )
     logger.info(f"\n총 거래 횟수: {metrics['total_trades']}회")
-    logger.info(f"승률: {metrics['win_rate']:.2f}%")
+    logger.info(f"승률: {metrics['win_rate']:.2f}% | Profit Factor: {metrics['profit_factor']:.2f}")
     logger.info(f"평균 거래 수익: {metrics['avg_profit']:,.0f}원")
     logger.info(f"평균 수익 거래: {metrics['avg_win']:,.0f}원")
     logger.info(f"평균 손실 거래: {metrics['avg_loss']:,.0f}원")
@@ -466,8 +380,10 @@ def backtest_stock(ticker, model_path='src/ml/models_v2/005930_lstm_final.pth',
 
 
 def backtest_all_stocks(model_path='src/ml/models_v2/005930_lstm_final.pth',
-                       initial_capital=10000000, transaction_cost=0.0015,
-                       db_type='sqlite', save_dir='src/ml/backtests'):
+                       initial_capital=10000000, transaction_cost=None,
+                       db_type='sqlite', save_dir='src/ml/backtests',
+                       commission_rate=0.00015, sell_tax_rate=0.0018,
+                       slippage_rate=0.0005):
     """
     전체 종목 백테스팅
 
@@ -500,7 +416,10 @@ def backtest_all_stocks(model_path='src/ml/models_v2/005930_lstm_final.pth',
                 initial_capital=initial_capital,
                 transaction_cost=transaction_cost,
                 db_type=db_type,
-                save_dir=save_dir
+                save_dir=save_dir,
+                commission_rate=commission_rate,
+                sell_tax_rate=sell_tax_rate,
+                slippage_rate=slippage_rate,
             )
 
             metrics = result['metrics']
@@ -535,7 +454,8 @@ if __name__ == "__main__":
     parser.add_argument('--ticker', type=str, help='종목 코드 (지정하지 않으면 전체 종목)')
     parser.add_argument('--model', type=str, default='src/ml/models_v2/005930_lstm_final.pth', help='모델 경로')
     parser.add_argument('--capital', type=int, default=10000000, help='초기 자본금 (기본: 1000만원)')
-    parser.add_argument('--cost', type=float, default=0.0015, help='거래 비용 (기본: 0.15%)')
+    parser.add_argument('--cost', type=float, default=None, help='단일 거래 비용 (미지정 시 수수료 0.015% + 매도세 0.18% 적용)')
+    parser.add_argument('--slippage', type=float, default=0.0005, help='체결 슬리피지율 (기본: 0.05%)')
 
     args = parser.parse_args()
 
@@ -545,12 +465,14 @@ if __name__ == "__main__":
             ticker=args.ticker,
             model_path=args.model,
             initial_capital=args.capital,
-            transaction_cost=args.cost
+            transaction_cost=args.cost,
+            slippage_rate=args.slippage,
         )
     else:
         # 전체 종목 백테스팅
         df_summary = backtest_all_stocks(
             model_path=args.model,
             initial_capital=args.capital,
-            transaction_cost=args.cost
+            transaction_cost=args.cost,
+            slippage_rate=args.slippage,
         )

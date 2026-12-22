@@ -260,6 +260,65 @@ def split_train_val_test(
     return X_train, X_val, X_test, y_train, y_val, y_test
 
 
+def walk_forward_split_sequences(
+    X: np.ndarray,
+    y: np.ndarray,
+    train_size: int,
+    val_size: int,
+    test_size: int,
+    step_size: Optional[int] = None,
+    mode: str = 'expanding',
+    purge_gap: int = 0,
+) -> list[dict]:
+    """
+    시계열 시퀀스를 Walk-Forward 폴드로 순차 분할 (look-ahead 방지)
+
+    Args:
+        X: 피처 시퀀스 배열
+        y: 레이블 배열 (-1 무효 레이블은 자동 제외)
+        train_size: 학습 윈도우 크기
+        val_size: 검증 윈도우 크기
+        test_size: 테스트 윈도우 크기
+        step_size: 폴드 이동 간격 (None이면 test_size)
+        mode: 'expanding' 또는 'rolling'
+        purge_gap: 분할 경계 간 퍼지/엠바고 갭
+
+    Returns:
+        폴드별 딕셔너리 리스트
+    """
+    from src.evaluation import generate_walk_forward_splits
+
+    valid_indices = y != -1
+    X_valid = X[valid_indices]
+    y_valid = y[valid_indices]
+
+    splits = generate_walk_forward_splits(
+        n_samples=len(X_valid),
+        train_size=train_size,
+        val_size=val_size,
+        test_size=test_size,
+        step_size=step_size,
+        mode=mode,
+        purge_gap=purge_gap,
+    )
+
+    folds = []
+    for split in splits:
+        folds.append({
+            'fold': split.fold,
+            'split': split,
+            'X_train': X_valid[split.train_indices],
+            'y_train': y_valid[split.train_indices],
+            'X_val': X_valid[split.val_indices],
+            'y_val': y_valid[split.val_indices],
+            'X_test': X_valid[split.test_indices],
+            'y_test': y_valid[split.test_indices],
+        })
+
+    logger.info(f"Walk-Forward 분할 완료: {len(folds)}개 폴드 (mode={mode}, purge_gap={purge_gap})")
+    return folds
+
+
 def prepare_lstm_data(
     df: pd.DataFrame,
     feature_columns: list[str],
