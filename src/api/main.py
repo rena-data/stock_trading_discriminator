@@ -3,21 +3,23 @@ FastAPI 메인 애플리케이션
 주식 매매 신호 예측 API 서버
 """
 
+from pathlib import Path
+from typing import List
+
+import pandas as pd
 from fastapi import FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
-from typing import List
-import pandas as pd
-from pathlib import Path
-from datetime import datetime
+
+from src.evaluation import safe_finite_mean, sanitize_optional_float
 
 from .schemas import (
-    SignalResponse,
-    SignalListResponse,
-    PredictionRequest,
-    PredictionResponse,
     BacktestResponse,
     BacktestSummaryResponse,
-    HealthResponse
+    HealthResponse,
+    PredictionRequest,
+    PredictionResponse,
+    SignalListResponse,
+    SignalResponse,
 )
 from .services.model_service import model_service
 
@@ -243,18 +245,20 @@ async def get_backtest(ticker: str):
         )
 
     row = row.iloc[0]
+    avg_profit = sanitize_optional_float(row.get('avg_profit'))
+    avg_loss = sanitize_optional_float(row.get('avg_loss'))
     return BacktestResponse(
-        ticker=row['ticker'],
-        ticker_name=row['ticker_name'],
-        initial_capital=row['initial_capital'],
-        final_value=row['final_value'],
-        total_return=row['total_return'],
-        sharpe_ratio=row['sharpe_ratio'],
-        max_drawdown=row['max_drawdown'],
+        ticker=str(row['ticker']),
+        ticker_name=str(row['ticker_name']),
+        initial_capital=float(row['initial_capital']),
+        final_value=float(row['final_value']),
+        total_return=float(row['total_return']),
+        sharpe_ratio=sanitize_optional_float(row.get('sharpe_ratio')),
+        max_drawdown=sanitize_optional_float(row.get('max_drawdown')),
         total_trades=int(row['total_trades']),
-        win_rate=row['win_rate'],
-        avg_profit=row.get('avg_profit', 0),
-        avg_loss=row.get('avg_loss', 0)
+        win_rate=float(row['win_rate']),
+        avg_profit=0.0 if avg_profit is None else avg_profit,
+        avg_loss=0.0 if avg_loss is None else avg_loss,
     )
 
 
@@ -275,13 +279,17 @@ async def get_backtest_summary():
     # ticker를 6자리로 패딩
     df['ticker'] = df['ticker'].str.zfill(6)
 
+    total_stocks = len(df)
+    profitable_stocks = int((df['total_return'] > 0).sum()) if total_stocks > 0 else 0
+    win_rate = float(profitable_stocks / total_stocks * 100) if total_stocks > 0 else 0.0
+
     return BacktestSummaryResponse(
-        total_stocks=len(df),
-        avg_return=df['total_return'].mean(),
-        avg_sharpe=df['sharpe_ratio'].mean(),
-        avg_mdd=df['max_drawdown'].mean(),
-        profitable_stocks=(df['total_return'] > 0).sum(),
-        win_rate=(df['total_return'] > 0).sum() / len(df) * 100
+        total_stocks=total_stocks,
+        avg_return=safe_finite_mean(df['total_return']),
+        avg_sharpe=safe_finite_mean(df['sharpe_ratio']),
+        avg_mdd=safe_finite_mean(df['max_drawdown']),
+        profitable_stocks=profitable_stocks,
+        win_rate=win_rate,
     )
 
 
