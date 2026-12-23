@@ -27,6 +27,12 @@ _WEIGHT_MODE_OPTIONS = {
     "역변동성 비중": "inverse_vol",
 }
 
+_REBALANCE_FREQ_OPTIONS = {
+    "무조정": "none",
+    "월간": "monthly",
+    "분기": "quarterly",
+}
+
 
 def _load_portfolio_universe(n_days: int, seed: int) -> tuple[dict[str, pd.DataFrame], str]:
     """로컬 백테스트 CSV가 있으면 로드하고, 없으면 7종목 반도체 데모 유니버스를 생성."""
@@ -196,7 +202,7 @@ def render_portfolio_backtest_panel() -> None:
         "섹터 동일비중 Buy & Hold 벤치마크 및 종목 간 수익률 상관관계와 함께 비교합니다."
     )
 
-    ctrl_col1, ctrl_col2, ctrl_col3, ctrl_col4 = st.columns([1.4, 1.2, 1.0, 0.8])
+    ctrl_col1, ctrl_col2, ctrl_col3, ctrl_col4, ctrl_col5 = st.columns([1.3, 1.3, 1.1, 0.9, 0.7])
     with ctrl_col1:
         weight_label = st.radio(
             "비중 배분 방식",
@@ -205,6 +211,13 @@ def render_portfolio_backtest_panel() -> None:
             key="pf_weight_mode",
         )
     with ctrl_col2:
+        rebalance_label = st.radio(
+            "리밸런싱 주기",
+            options=list(_REBALANCE_FREQ_OPTIONS.keys()),
+            horizontal=True,
+            key="pf_rebalance_freq",
+        )
+    with ctrl_col3:
         default_capital = int(st.session_state.get("portfolio_number_input", 10_000_000))
         initial_capital = float(
             st.number_input(
@@ -216,7 +229,7 @@ def render_portfolio_backtest_panel() -> None:
                 key="pf_initial_capital",
             )
         )
-    with ctrl_col3:
+    with ctrl_col4:
         n_days = int(
             st.slider(
                 "시뮬레이션 거래일",
@@ -227,7 +240,7 @@ def render_portfolio_backtest_panel() -> None:
                 key="pf_n_days",
             )
         )
-    with ctrl_col4:
+    with ctrl_col5:
         seed = int(
             st.number_input(
                 "시드",
@@ -288,10 +301,12 @@ def render_portfolio_backtest_panel() -> None:
 
     selected_series = {ticker: universe[ticker] for ticker in selected_stocks}
     weight_mode = _WEIGHT_MODE_OPTIONS[weight_label]
+    rebalance_freq = _REBALANCE_FREQ_OPTIONS[rebalance_label]
 
     result = run_portfolio_backtest(
         stock_series=selected_series,
         weight_mode=weight_mode,
+        rebalance_freq=rebalance_freq,
         commission_rate=commission_pct / 100.0,
         tax_rate=tax_pct / 100.0,
         slippage_rate=slippage_pct / 100.0,
@@ -300,6 +315,13 @@ def render_portfolio_backtest_panel() -> None:
 
     st.markdown("---")
     _render_portfolio_kpis(result)
+    if rebalance_freq != "none":
+        st.caption(
+            f"🔄 리밸런싱 요약 ({rebalance_label}): "
+            f"**{result['rebalance_count']}회** 실행 · "
+            f"누적 회전율(Turnover) **{result['total_turnover'] * 100.0:.1f}%** · "
+            f"리밸런싱 비용 **₩{result['rebalance_costs']:,.0f}**"
+        )
     st.markdown("---")
 
     chart_col, heatmap_col = st.columns([1.2, 1.0])

@@ -13,6 +13,7 @@ from src.backtesting import (
     build_equity_and_drawdown_df,
     run_realistic_backtest,
 )
+from src.grid_search import run_stop_take_grid_search
 
 try:
     import plotly.graph_objects as go
@@ -21,6 +22,39 @@ except ImportError:  # pragma: no cover - optional in lightweight test environme
 
 
 _BACKTEST_CSV_DIR = Path("src/ml/backtests")
+
+STRATEGY_PRESETS: dict[str, dict[str, float | str]] = {
+    "🛡️ 보수형": {
+        "stop_loss_pct": 3.0,
+        "take_profit_pct": 8.0,
+        "trailing_stop_pct": 10.0,
+        "description": "타이트한 손절(-3%)·익절(+8%)·트레일링(10%)으로 낙폭 최소화",
+    },
+    "⚖️ 균형형": {
+        "stop_loss_pct": 5.0,
+        "take_profit_pct": 12.0,
+        "trailing_stop_pct": 15.0,
+        "description": "표준 손절(-5%)·익절(+12%)·트레일링(15%) 균형 전략",
+    },
+    "🚀 공격형": {
+        "stop_loss_pct": 8.0,
+        "take_profit_pct": 20.0,
+        "trailing_stop_pct": 25.0,
+        "description": "넓은 손절(-8%)·높은 익절(+20%)·트레일링(25%) 추세 추종",
+    },
+}
+
+_GRID_STOP_LOSSES: tuple[float, ...] = (-0.02, -0.03, -0.05, -0.07, -0.10)
+_GRID_TAKE_PROFITS: tuple[float, ...] = (0.05, 0.08, 0.10, 0.15, 0.20)
+
+
+def _apply_strategy_preset(preset_name: str) -> None:
+    """1-click 전략 프리셋을 시뮬레이터 슬라이더 session_state에 반영."""
+    preset = STRATEGY_PRESETS[preset_name]
+    st.session_state["sim_stop_loss_pct"] = float(preset["stop_loss_pct"])
+    st.session_state["sim_take_profit_pct"] = float(preset["take_profit_pct"])
+    st.session_state["sim_trailing_stop_pct"] = float(preset["trailing_stop_pct"])
+    st.session_state["sim_active_preset"] = preset_name
 
 
 def _discover_local_backtest_csvs() -> dict[str, Path]:
@@ -168,6 +202,111 @@ def _render_charts(chart_df: pd.DataFrame) -> None:
         st.area_chart(indexed[["drawdown_pct"]])
 
 
+def _render_grid_search_heatmap(
+    sim_df: pd.DataFrame,
+    base_config: BacktestConfig,
+) -> None:
+    """손절×익절 파라미터 그리드 서치 Sharpe 히트맵 렌더링."""
+    with st.expander("🔥 손절 × 익절 Sharpe 히트맵 (파라미터 그리드 서치)", expanded=False):
+        ctrl1, ctrl2 = st.columns([1.4, 1.0])
+        with ctrl1:
+            use_oos_split = st.checkbox(
+                "Train/Test 분할 검증 (70% 학습 / 30% Out-of-Sample, Look-ahead 방지)",
+                value=True,
+                key="sim_grid_use_oos",
+            )
+        with ctrl2:
+            objective_label = st.radio(
+                "최적화 기준",
+                options=["Sharpe Ratio", "총 수익률 (%)"],
+                horizontal=True,
+                key="sim_grid_objective",
+            )
+
+        objective = "sharpe_ratio" if objective_label == "Sharpe Ratio" else "total_return_pct"
+        train_ratio = 0.7 if (use_oos_split and len(sim_df) >= 10) else None
+
+        grid_res = run_stop_take_grid_search(
+            sim_df,
+            stop_losses=_GRID_STOP_LOSSES,
+            take_profits=_GRID_TAKE_PROFITS,
+            base_config=base_config,
+            train_ratio=train_ratio,
+            objective=objective,
+        )
+
+        best = grid_res["best_combo"]
+        oos = grid_res["oos_evaluation"]
+
+        info_cols = st.columns(4 if oos is not None else 3)
+        with info_cols[0]:
+            st.metric(
+                "최적 손절 / 익절",
+                f"{best['stop_loss'] * 100:.0f}% / +{best['take_profit'] * 100:.0f}%",
+            )
+        with info_cols[1]:
+            st.metric(
+                "최적 Sharpe (Train)" if oos is not None else "최적 Sharpe",
+                f"{best['sharpe_ratio']:.2f}",
+            )
+        with info_cols[2]:
+            st.metric(
+                "최적 수익률 (Train)" if oos is not None else "최적 수익률",
+                f"{best['total_return_pct']:+.2f}%",
+            )
+        if oos is not None:
+            with info_cols[3]:
+                st.metric(
+                    "OOS 검증 Sharpe",
+                    f"{oos['sharpe_ratio']:.2f}",
+                    delta=f"OOS 수익률 {oos['total_return_pct']:+.2f}%",
+                    delta_color="off",
+                )
+
+        sharpe_matrix = grid_res["sharpe_matrix"]
+        return_matrix = grid_res["return_matrix"]
+        x_labels = [f"+{tp * 100:.0f}%" for tp in sharpe_matrix.columns]
+        y_labels = [f"{sl * 100:.0f}%" for sl in sharpe_matrix.index]
+
+        if go is not None:
+            z_values = sharpe_matrix.to_numpy(dtype=float)
+            ret_values = return_matrix.to_numpy(dtype=float)
+            text_values = [
+                [
+                    f"{z_values[i, j]:.2f}<br>({ret_values[i, j]:+.1f}%)"
+                    for j in range(z_values.shape[1])
+                ]
+                for i in range(z_values.shape[0])
+            ]
+            fig = go.Figure(
+                data=go.Heatmap(
+                    z=z_values,
+                    x=x_labels,
+                    y=y_labels,
+                    colorscale="RdYlGn",
+                    text=text_values,
+                    texttemplate="%{text}",
+                    textfont={"size": 11},
+                    colorbar=dict(title="Sharpe"),
+                )
+            )
+            fig.update_layout(
+                title="🔥 손절(Stop-Loss) × 익절(Take-Profit) Sharpe Ratio 히트맵",
+                xaxis_title="익절라인 (Take-Profit)",
+                yaxis_title="손절라인 (Stop-Loss)",
+                height=360,
+                margin=dict(l=10, r=10, t=45, b=10),
+                plot_bgcolor="rgba(0,0,0,0)",
+                paper_bgcolor="rgba(0,0,0,0)",
+            )
+            st.plotly_chart(fig, use_container_width=True)
+        else:
+            display_df = sharpe_matrix.copy()
+            display_df.index = y_labels
+            display_df.columns = x_labels
+            st.dataframe(display_df.round(3), use_container_width=True)
+
+
 def render_backtest_simulator() -> None:
     """실전 백테스트 & 리스크 시뮬레이터 탭 UI 렌더링."""
     st.markdown("### 🎛️ 실전 백테스트 시뮬레이터")
@@ -224,6 +363,23 @@ def render_backtest_simulator() -> None:
                 disabled=(source_label in local_csvs),
             )
         )
+
+    st.markdown("#### 🎯 1-Click 전략 프리셋")
+    preset_cols = st.columns(len(STRATEGY_PRESETS))
+    for col, (preset_name, preset_cfg) in zip(preset_cols, STRATEGY_PRESETS.items()):
+        with col:
+            st.button(
+                preset_name,
+                key=f"sim_preset_btn_{preset_name}",
+                help=str(preset_cfg["description"]),
+                use_container_width=True,
+                on_click=_apply_strategy_preset,
+                args=(preset_name,),
+            )
+
+    active_preset = st.session_state.get("sim_active_preset")
+    if active_preset in STRATEGY_PRESETS:
+        st.caption(f"적용된 프리셋: **{active_preset}** — {STRATEGY_PRESETS[active_preset]['description']}")
 
     st.markdown("#### ⚙️ 거래비용 및 리스크 제어 파라미터")
     cost_col, risk_col = st.columns(2)
@@ -315,6 +471,7 @@ def render_backtest_simulator() -> None:
     _render_kpi_cards(result.metrics)
     st.markdown("---")
     _render_charts(chart_df)
+    _render_grid_search_heatmap(sim_df, config)
 
     with st.expander(f"📋 체결 내역 상세 ({result.metrics['total_trades']}건)", expanded=False):
         if result.trades:

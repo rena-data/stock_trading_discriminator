@@ -119,10 +119,26 @@ def _compute_weights(
         )
 
     trade_start_date = aligned_dates[warmup_periods]
+    return _compute_inverse_vol_weights_as_of(normalized, trade_start_date, vol_lookback=None)
+
+
+def _compute_inverse_vol_weights_as_of(
+    normalized: dict[str, pd.DataFrame],
+    as_of_date: Any,
+    vol_lookback: int | None,
+) -> dict[str, float]:
+    """Compute leak-free inverse-volatility weights strictly using closes before `as_of_date`."""
+    tickers = list(normalized.keys())
+    n_stocks = len(tickers)
+    if n_stocks == 1:
+        return {tickers[0]: 1.0}
+
     vols: dict[str, float] = {}
     for ticker, frame in normalized.items():
-        # Strictly pre-backtest observed closes (date < trade_start_date) to avoid look-ahead bias
-        pre_closes = frame.loc[frame.index < trade_start_date, "close"]
+        # Strictly pre-date observed closes (date < as_of_date) to avoid look-ahead bias
+        pre_closes = frame.loc[frame.index < as_of_date, "close"]
+        if vol_lookback is not None and len(pre_closes) > vol_lookback + 1:
+            pre_closes = pre_closes.iloc[-(vol_lookback + 1) :]
         pre_returns = pre_closes.pct_change().dropna().to_numpy(dtype=float)
         std = float(np.std(pre_returns, ddof=1)) if len(pre_returns) > 1 else 0.0
         vols[ticker] = std if np.isfinite(std) else 0.0
@@ -135,6 +151,37 @@ def _compute_weights(
     inv_vols = {ticker: 1.0 / max(vol, floor_vol) for ticker, vol in vols.items()}
     total_inv_vol = float(sum(inv_vols.values()))
     return {ticker: inv_vol / total_inv_vol for ticker, inv_vol in inv_vols.items()}
+
+
+def _find_rebalance_indices(
+    aligned_dates: pd.Index,
+    start_idx: int,
+    rebalance_freq: str,
+) -> set[int]:
+    """Identify calendar-based (or trading-day fallback) rebalance indices after `start_idx`."""
+    n_dates = len(aligned_dates)
+    if rebalance_freq == "none" or n_dates <= start_idx + 1:
+        return set()
+
+    if not pd.api.types.is_numeric_dtype(aligned_dates):
+        dt_index = pd.to_datetime(aligned_dates, errors="coerce")
+        if not dt_index.isna().any():
+            indices: set[int] = set()
+            for i in range(start_idx + 1, n_dates):
+                prev_dt = dt_index[i - 1]
+                curr_dt = dt_index[i]
+                if rebalance_freq == "monthly":
+                    if (curr_dt.year, curr_dt.month) != (prev_dt.year, prev_dt.month):
+                        indices.add(i)
+                elif rebalance_freq == "quarterly":
+                    prev_q = (prev_dt.month - 1) // 3
+                    curr_q = (curr_dt.month - 1) // 3
+                    if (curr_dt.year, curr_q) != (prev_dt.year, prev_q):
+                        indices.add(i)
+            return indices
+
+    step = 21 if rebalance_freq == "monthly" else 63
+    return set(range(start_idx + step, n_dates, step))
 
 
 def _compute_correlation_matrix(prices_df: pd.DataFrame) -> pd.DataFrame:
@@ -165,6 +212,7 @@ def run_portfolio_backtest(
     slippage_rate: float = 0.0005,
     initial_capital: float = 10_000_000.0,
     *,
+    rebalance_freq: str = "none",
     vol_lookback: int = 20,
     stop_loss: float | None = -0.05,
     take_profit: float | None = 0.10,
@@ -191,6 +239,8 @@ def run_portfolio_backtest(
         tax_rate: KRX sell transaction tax rate applied on sells.
         slippage_rate: Adverse execution slippage rate per side.
         initial_capital: Total starting portfolio capital in KRW.
+        rebalance_freq: Periodic rebalancing cadence: `"none"`, `"monthly"`, or
+            `"quarterly"`. Defaults to `"none"` (no rebalancing).
         vol_lookback: Pre-backtest warm-up window length for inverse-volatility estimation.
         stop_loss: Optional negative stop-loss threshold (e.g. -0.05).
         take_profit: Optional positive take-profit threshold (e.g. 0.10).
@@ -203,7 +253,8 @@ def run_portfolio_backtest(
     Returns:
         Dictionary containing aligned daily `equity_curve`, `weights`,
         `per_stock_contribution`, `correlation_matrix`, `metrics`, `trades`,
-        `warmup_periods`, and top-level summary metrics (`total_return_pct`,
+        `warmup_periods`, `rebalance_freq`, `rebalance_count`, `total_turnover`,
+        `rebalance_costs`, and top-level summary metrics (`total_return_pct`,
         `sharpe_ratio`, `max_drawdown_pct`, `win_rate_pct`,
         `benchmark_total_return_pct`).
     """
@@ -212,6 +263,11 @@ def run_portfolio_backtest(
     if weight_mode not in ("equal", "inverse_vol"):
         raise ValueError(
             f"Unsupported weight_mode: {weight_mode!r}. Expected 'equal' or 'inverse_vol'."
+        )
+    if rebalance_freq not in ("none", "monthly", "quarterly"):
+        raise ValueError(
+            f"Unsupported rebalance_freq: {rebalance_freq!r}. "
+            "Expected 'none', 'monthly', or 'quarterly'."
         )
     if initial_capital <= 0.0:
         raise ValueError("initial_capital must be positive.")
@@ -239,7 +295,11 @@ def run_portfolio_backtest(
     benchmark_equity = np.zeros(n_dates, dtype=float)
     per_stock_contribution: dict[str, dict[str, float | int]] = {}
     all_trades: list[dict[str, Any]] = []
+    aligned_sleeves: dict[str, np.ndarray] = {}
     total_tx_costs = 0.0
+    rebalance_count = 0
+    total_turnover = 0.0
+    rebalance_costs = 0.0
 
     for ticker, weight in weights.items():
         allocated_capital = initial_capital * weight
@@ -310,6 +370,7 @@ def run_portfolio_backtest(
             stock_metrics = stock_result.metrics
             stock_tx_cost = float(stock_result.metrics["total_transaction_costs"])
 
+        aligned_sleeves[ticker] = aligned_sleeve
         portfolio_equity += aligned_sleeve
         final_sleeve_value = float(aligned_sleeve[-1])
         pnl = final_sleeve_value - allocated_capital
@@ -335,6 +396,83 @@ def run_portfolio_backtest(
             tagged_trade = dict(trade)
             tagged_trade["ticker"] = ticker
             all_trades.append(tagged_trade)
+
+    rebalance_indices = _find_rebalance_indices(aligned_dates, warmup_periods, rebalance_freq)
+    if rebalance_indices:
+        tickers = list(weights.keys())
+        sleeve_vals = {ticker: initial_capital * weights[ticker] for ticker in tickers}
+        cumulative_pnl = {ticker: 0.0 for ticker in tickers}
+        stock_rebal_costs = {ticker: 0.0 for ticker in tickers}
+
+        rebalanced_equity = np.zeros(n_dates, dtype=float)
+        rebalanced_equity[0] = float(sum(sleeve_vals.values()))
+
+        sell_cost_rate = commission_rate + tax_rate + slippage_rate
+        buy_cost_rate = commission_rate + slippage_rate
+
+        for t in range(1, n_dates):
+            for ticker in tickers:
+                prev_val = sleeve_vals[ticker]
+                base_prev = float(aligned_sleeves[ticker][t - 1])
+                base_curr = float(aligned_sleeves[ticker][t])
+                factor = (base_curr / base_prev) if base_prev > 0.0 else 1.0
+                new_val = prev_val * factor
+                cumulative_pnl[ticker] += new_val - prev_val
+                sleeve_vals[ticker] = new_val
+
+            if t in rebalance_indices:
+                total_val = float(sum(sleeve_vals.values()))
+                if total_val > 0.0:
+                    target_w = (
+                        weights
+                        if weight_mode == "equal"
+                        else _compute_inverse_vol_weights_as_of(
+                            normalized, aligned_dates[t], vol_lookback
+                        )
+                    )
+                    curr_w = {ticker: sleeve_vals[ticker] / total_val for ticker in tickers}
+                    rebal_turnover = 0.5 * sum(
+                        abs(target_w[ticker] - curr_w[ticker]) for ticker in tickers
+                    )
+
+                    rebal_cost_total = 0.0
+                    per_ticker_cost: dict[str, float] = {}
+                    for ticker in tickers:
+                        target_val = total_val * target_w[ticker]
+                        delta = target_val - sleeve_vals[ticker]
+                        if delta < 0.0:
+                            cost = (-delta) * sell_cost_rate
+                        elif delta > 0.0:
+                            cost = delta * buy_cost_rate
+                        else:
+                            cost = 0.0
+                        per_ticker_cost[ticker] = cost
+                        rebal_cost_total += cost
+
+                    net_total = max(0.0, total_val - rebal_cost_total)
+                    for ticker in tickers:
+                        sleeve_vals[ticker] = net_total * target_w[ticker]
+                        cumulative_pnl[ticker] -= per_ticker_cost[ticker]
+                        stock_rebal_costs[ticker] += per_ticker_cost[ticker]
+
+                    total_turnover += rebal_turnover
+                    rebalance_costs += rebal_cost_total
+                    rebalance_count += 1
+
+            rebalanced_equity[t] = float(sum(sleeve_vals.values()))
+
+        portfolio_equity = rebalanced_equity
+        total_tx_costs += rebalance_costs
+        for ticker in tickers:
+            per_stock_contribution[ticker]["final_value"] = float(sleeve_vals[ticker])
+            per_stock_contribution[ticker]["pnl"] = float(cumulative_pnl[ticker])
+            per_stock_contribution[ticker]["contribution_pct"] = float(
+                (cumulative_pnl[ticker] / initial_capital) * 100.0
+            )
+            per_stock_contribution[ticker]["total_transaction_costs"] = float(
+                per_stock_contribution[ticker]["total_transaction_costs"]
+                + stock_rebal_costs[ticker]
+            )
 
     metrics = compute_performance_metrics(
         equity_curve=portfolio_equity,
@@ -367,6 +505,10 @@ def run_portfolio_backtest(
 
     return {
         "weight_mode": weight_mode,
+        "rebalance_freq": rebalance_freq,
+        "rebalance_count": rebalance_count,
+        "total_turnover": float(total_turnover),
+        "rebalance_costs": float(rebalance_costs),
         "warmup_periods": warmup_periods,
         "weights": weights,
         "equity_curve": equity_df,
