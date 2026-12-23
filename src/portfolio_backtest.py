@@ -296,6 +296,7 @@ def run_portfolio_backtest(
     per_stock_contribution: dict[str, dict[str, float | int]] = {}
     all_trades: list[dict[str, Any]] = []
     aligned_sleeves: dict[str, np.ndarray] = {}
+    aligned_invested_ratios: dict[str, np.ndarray] = {}
     total_tx_costs = 0.0
     rebalance_count = 0
     total_turnover = 0.0
@@ -321,6 +322,7 @@ def run_portfolio_backtest(
 
         if obs_trade.empty:
             aligned_sleeve = np.full(n_dates, allocated_capital, dtype=float)
+            aligned_inv_ratio = np.zeros(n_dates, dtype=float)
             stock_trades: list[dict[str, Any]] = []
             stock_metrics = compute_performance_metrics(
                 equity_curve=aligned_sleeve,
@@ -356,21 +358,38 @@ def run_portfolio_backtest(
                 config=stock_config,
             )
 
-            obs_sleeve_series = pd.Series(
-                stock_result.equity_curve["portfolio_value"].to_numpy(dtype=float),
-                index=obs_trade.index,
-            )
+            obs_pv = stock_result.equity_curve["portfolio_value"].to_numpy(dtype=float)
+            obs_sleeve_series = pd.Series(obs_pv, index=obs_trade.index)
             aligned_sleeve = (
                 obs_sleeve_series.reindex(aligned_dates)
                 .ffill()
                 .fillna(allocated_capital)
                 .to_numpy(dtype=float)
             )
+
+            obs_pos_val = (
+                stock_result.equity_curve["holdings"].to_numpy(dtype=float)
+                * stock_result.equity_curve["price"].to_numpy(dtype=float)
+            )
+            obs_inv_ratio = np.where(
+                obs_pv > 0.0,
+                np.clip(obs_pos_val / np.where(obs_pv > 0.0, obs_pv, 1.0), 0.0, 1.0),
+                0.0,
+            )
+            aligned_inv_ratio = (
+                pd.Series(obs_inv_ratio, index=obs_trade.index)
+                .reindex(aligned_dates)
+                .ffill()
+                .fillna(0.0)
+                .to_numpy(dtype=float)
+            )
+
             stock_trades = stock_result.trades
             stock_metrics = stock_result.metrics
             stock_tx_cost = float(stock_result.metrics["total_transaction_costs"])
 
         aligned_sleeves[ticker] = aligned_sleeve
+        aligned_invested_ratios[ticker] = aligned_inv_ratio
         portfolio_equity += aligned_sleeve
         final_sleeve_value = float(aligned_sleeve[-1])
         pnl = final_sleeve_value - allocated_capital
@@ -400,9 +419,14 @@ def run_portfolio_backtest(
     rebalance_indices = _find_rebalance_indices(aligned_dates, warmup_periods, rebalance_freq)
     if rebalance_indices:
         tickers = list(weights.keys())
-        sleeve_vals = {ticker: initial_capital * weights[ticker] for ticker in tickers}
-        cumulative_pnl = {ticker: 0.0 for ticker in tickers}
+        # Preserve day-0 execution costs (commissions/slippage already deducted on aligned_sleeves[0])
+        sleeve_vals = {ticker: float(aligned_sleeves[ticker][0]) for ticker in tickers}
+        cumulative_pnl = {
+            ticker: float(aligned_sleeves[ticker][0]) - initial_capital * weights[ticker]
+            for ticker in tickers
+        }
         stock_rebal_costs = {ticker: 0.0 for ticker in tickers}
+        sleeve_scale_history = {ticker: np.ones(n_dates, dtype=float) for ticker in tickers}
 
         rebalanced_equity = np.zeros(n_dates, dtype=float)
         rebalanced_equity[0] = float(sum(sleeve_vals.values()))
@@ -435,15 +459,18 @@ def run_portfolio_backtest(
                         abs(target_w[ticker] - curr_w[ticker]) for ticker in tickers
                     )
 
+                    # Charge trading costs strictly on actual security buy/sell volume;
+                    # cash-to-cash reallocation incurs zero brokerage/tax/slippage.
                     rebal_cost_total = 0.0
                     per_ticker_cost: dict[str, float] = {}
                     for ticker in tickers:
                         target_val = total_val * target_w[ticker]
                         delta = target_val - sleeve_vals[ticker]
+                        inv_ratio = float(aligned_invested_ratios[ticker][t])
                         if delta < 0.0:
-                            cost = (-delta) * sell_cost_rate
+                            cost = (-delta) * inv_ratio * sell_cost_rate
                         elif delta > 0.0:
-                            cost = delta * buy_cost_rate
+                            cost = delta * inv_ratio * buy_cost_rate
                         else:
                             cost = 0.0
                         per_ticker_cost[ticker] = cost
@@ -459,10 +486,41 @@ def run_portfolio_backtest(
                     rebalance_costs += rebal_cost_total
                     rebalance_count += 1
 
+            for ticker in tickers:
+                base_curr = float(aligned_sleeves[ticker][t])
+                sleeve_scale_history[ticker][t] = (
+                    sleeve_vals[ticker] / base_curr if base_curr > 0.0 else 1.0
+                )
+
             rebalanced_equity[t] = float(sum(sleeve_vals.values()))
 
+        # Reconcile trade records with active rebalanced sleeve capital multiplier
+        date_to_idx = {d: idx for idx, d in enumerate(aligned_dates.tolist())}
+        scaled_trade_tx_by_ticker = {ticker: 0.0 for ticker in tickers}
+        reconciled_trades: list[dict[str, Any]] = []
+        for trade in all_trades:
+            ticker = str(trade["ticker"])
+            entry_idx = date_to_idx.get(trade["buy_date"], 0)
+            mult = float(sleeve_scale_history[ticker][entry_idx])
+            scaled = dict(trade)
+            for field in (
+                "shares",
+                "cost",
+                "revenue",
+                "buy_fee",
+                "sell_fee",
+                "sell_tax",
+                "slippage_cost",
+                "total_transaction_costs",
+                "profit",
+            ):
+                scaled[field] = float(scaled[field]) * mult
+            scaled_trade_tx_by_ticker[ticker] += float(scaled["total_transaction_costs"])
+            reconciled_trades.append(scaled)
+
+        all_trades = reconciled_trades
         portfolio_equity = rebalanced_equity
-        total_tx_costs += rebalance_costs
+        total_tx_costs = float(sum(scaled_trade_tx_by_ticker.values()) + rebalance_costs)
         for ticker in tickers:
             per_stock_contribution[ticker]["final_value"] = float(sleeve_vals[ticker])
             per_stock_contribution[ticker]["pnl"] = float(cumulative_pnl[ticker])
@@ -470,8 +528,7 @@ def run_portfolio_backtest(
                 (cumulative_pnl[ticker] / initial_capital) * 100.0
             )
             per_stock_contribution[ticker]["total_transaction_costs"] = float(
-                per_stock_contribution[ticker]["total_transaction_costs"]
-                + stock_rebal_costs[ticker]
+                scaled_trade_tx_by_ticker[ticker] + stock_rebal_costs[ticker]
             )
 
     metrics = compute_performance_metrics(

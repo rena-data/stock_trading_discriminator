@@ -51,6 +51,23 @@ def _normalize_grid_df(df: pd.DataFrame) -> pd.DataFrame:
         raise ValueError("df must contain at least 2 valid positive price rows.")
 
     cleaned["probability"] = cleaned["probability"].clip(0.0, 1.0)
+
+    has_explicit_dates = "date" in df.columns or pd.api.types.is_datetime64_any_dtype(
+        cleaned["date"]
+    )
+    if has_explicit_dates:
+        if pd.api.types.is_numeric_dtype(cleaned["date"]) or pd.api.types.is_datetime64_any_dtype(
+            cleaned["date"]
+        ):
+            cleaned = cleaned.sort_values("date", kind="mergesort")
+        else:
+            parsed_dates = pd.to_datetime(cleaned["date"], errors="coerce")
+            if not parsed_dates.isna().any():
+                order = np.argsort(parsed_dates.to_numpy(), kind="mergesort")
+                cleaned = cleaned.iloc[order]
+            else:
+                cleaned = cleaned.sort_values("date", kind="mergesort")
+
     return cleaned.reset_index(drop=True)
 
 

@@ -156,6 +156,42 @@ class TestStopTakeGridSearch:
         pd.testing.assert_frame_equal(baseline["return_matrix"], mutated["return_matrix"])
         assert baseline["best_combo"] == mutated["best_combo"]
 
+    def test_reverse_and_shuffled_dates_sorted_chronologically_before_split(self) -> None:
+        df = build_demo_price_and_signals(n_days=120, seed=17)
+        stop_losses = [-0.03, -0.06]
+        take_profits = [0.08, 0.15]
+
+        chronological = run_stop_take_grid_search(
+            df,
+            stop_losses=stop_losses,
+            take_profits=take_profits,
+            train_ratio=0.7,
+        )
+        reversed_res = run_stop_take_grid_search(
+            df.iloc[::-1].reset_index(drop=True),
+            stop_losses=stop_losses,
+            take_profits=take_profits,
+            train_ratio=0.7,
+        )
+        shuffled_res = run_stop_take_grid_search(
+            df.sample(frac=1.0, random_state=7).reset_index(drop=True),
+            stop_losses=stop_losses,
+            take_profits=take_profits,
+            train_ratio=0.7,
+        )
+
+        for candidate in (reversed_res, shuffled_res):
+            pd.testing.assert_frame_equal(
+                chronological["sharpe_matrix"], candidate["sharpe_matrix"]
+            )
+            pd.testing.assert_frame_equal(
+                chronological["return_matrix"], candidate["return_matrix"]
+            )
+            assert chronological["best_combo"] == candidate["best_combo"]
+            assert chronological["oos_evaluation"]["total_return_pct"] == pytest.approx(
+                candidate["oos_evaluation"]["total_return_pct"]
+            )
+
     def test_invalid_inputs_raise_value_error(self) -> None:
         df = build_demo_price_and_signals(n_days=30, seed=1)
 
@@ -288,3 +324,108 @@ class TestPortfolioRebalancing:
         valid_df = _make_stock_df([100.0, 105.0, 110.0])
         with pytest.raises(ValueError, match="rebalance_freq"):
             run_portfolio_backtest({"A": valid_df}, rebalance_freq="weekly")
+
+    def test_rebalance_preserves_day0_execution_costs(self) -> None:
+        dates = pd.DatetimeIndex(["2025-01-30", "2025-01-31", "2025-02-03", "2025-02-04"])
+        stock_a = _make_stock_df([100.0, 110.0, 120.0, 125.0], [0.9, 0.9, 0.9, 0.9], dates)
+        stock_b = _make_stock_df([100.0, 100.0, 100.0, 100.0], [0.9, 0.9, 0.9, 0.9], dates)
+
+        no_rebal = run_portfolio_backtest(
+            {"A": stock_a, "B": stock_b},
+            rebalance_freq="none",
+            commission_rate=0.005,
+            tax_rate=0.002,
+            slippage_rate=0.005,
+            initial_capital=10_000_000.0,
+            stop_loss=None,
+            take_profit=None,
+            trailing_stop=None,
+        )
+        monthly = run_portfolio_backtest(
+            {"A": stock_a, "B": stock_b},
+            rebalance_freq="monthly",
+            commission_rate=0.005,
+            tax_rate=0.002,
+            slippage_rate=0.005,
+            initial_capital=10_000_000.0,
+            stop_loss=None,
+            take_profit=None,
+            trailing_stop=None,
+        )
+
+        # Day-0 buy fees/slippage must be preserved identically before first rebalance
+        assert monthly["equity_curve"]["portfolio_value"].iloc[0] < 10_000_000.0
+        assert monthly["equity_curve"]["portfolio_value"].iloc[0] == pytest.approx(
+            no_rebal["equity_curve"]["portfolio_value"].iloc[0]
+        )
+        assert monthly["equity_curve"]["portfolio_value"].iloc[1] == pytest.approx(
+            no_rebal["equity_curve"]["portfolio_value"].iloc[1]
+        )
+
+    def test_cash_to_cash_rebalance_incurs_zero_trading_cost(self) -> None:
+        # Both stocks buy on Jan 30, diverge on Jan 31 and exit to cash (prob=0.1),
+        # then rebalance on Feb 3 while 100% in cash -> zero rebalance fee/tax.
+        dates = pd.DatetimeIndex(["2025-01-30", "2025-01-31", "2025-02-03", "2025-02-04"])
+        stock_a = _make_stock_df([100.0, 150.0, 150.0, 150.0], [0.9, 0.1, 0.1, 0.1], dates)
+        stock_b = _make_stock_df([100.0, 100.0, 100.0, 100.0], [0.9, 0.1, 0.1, 0.1], dates)
+
+        res = run_portfolio_backtest(
+            {"A": stock_a, "B": stock_b},
+            rebalance_freq="monthly",
+            commission_rate=0.005,
+            tax_rate=0.005,
+            slippage_rate=0.005,
+            initial_capital=10_000_000.0,
+            stop_loss=None,
+            take_profit=None,
+            trailing_stop=None,
+        )
+
+        assert res["rebalance_count"] == 1
+        assert res["total_turnover"] > 0.0
+        assert res["rebalance_costs"] == pytest.approx(0.0)
+
+    def test_post_rebalance_trades_reconcile_with_rebalanced_capital(self) -> None:
+        # Jan 30: buy both (5M each). Jan 31: A doubles to 10M, B stays 5M; both exit to cash.
+        # Feb 3 (monthly rebalance): cash reallocated to 7.5M each (zero cost).
+        # Feb 4: both enter new trade; Feb 5: both gain +10% and force-close.
+        dates = pd.DatetimeIndex(
+            ["2025-01-30", "2025-01-31", "2025-02-03", "2025-02-04", "2025-02-05"]
+        )
+        stock_a = _make_stock_df(
+            [100.0, 200.0, 200.0, 200.0, 220.0],
+            [0.9, 0.1, 0.1, 0.9, 0.9],
+            dates,
+        )
+        stock_b = _make_stock_df(
+            [100.0, 100.0, 100.0, 100.0, 110.0],
+            [0.9, 0.1, 0.1, 0.9, 0.9],
+            dates,
+        )
+
+        res = run_portfolio_backtest(
+            {"A": stock_a, "B": stock_b},
+            rebalance_freq="monthly",
+            commission_rate=0.0,
+            tax_rate=0.0,
+            slippage_rate=0.0,
+            initial_capital=10_000_000.0,
+            stop_loss=None,
+            take_profit=None,
+            trailing_stop=None,
+        )
+
+        feb_trades = {
+            t["ticker"]: t for t in res["trades"] if pd.Timestamp(t["buy_date"]) == dates[3]
+        }
+        assert set(feb_trades.keys()) == {"A", "B"}
+        # After rebalancing 15M equally -> 7.5M each; +10% gain -> 750k profit each
+        assert feb_trades["A"]["cost"] == pytest.approx(7_500_000.0)
+        assert feb_trades["B"]["cost"] == pytest.approx(7_500_000.0)
+        assert feb_trades["A"]["profit"] == pytest.approx(750_000.0)
+        assert feb_trades["B"]["profit"] == pytest.approx(750_000.0)
+
+        # Total profit across all trades equals final portfolio PnL (16.5M - 10M = 6.5M)
+        total_trade_profit = sum(float(t["profit"]) for t in res["trades"])
+        equity_pnl = float(res["equity_curve"]["portfolio_value"].iloc[-1]) - 10_000_000.0
+        assert total_trade_profit == pytest.approx(equity_pnl)
