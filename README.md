@@ -90,6 +90,9 @@ pip install -r requirements.txt
 ### 3. 테스트 및 린트 실행 (CI 동일 기준)
 
 ```bash
+# 개발/검증 도구 설치 (requirements.txt에 미포함)
+pip install ruff pytest
+
 # Ruff 린트 검사 (0 errors)
 ruff check src/evaluation.py src/portfolio_backtest.py src/grid_search.py src/backtesting tests
 
