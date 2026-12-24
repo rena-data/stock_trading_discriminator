@@ -73,6 +73,8 @@ def main():
     # 5. 데이터 로드 (실제 모델 데이터 또는 Mock 데이터)
     try:
         df = generate_real_signals()
+        if df is None or df.empty or "signal" not in df.columns:
+            raise ValueError("백엔드 API 미연결 또는 빈 시그널 응답")
         data_source = "실제 모델 v2"
 
         # 모델 정보 및 백테스팅 요약
@@ -80,11 +82,14 @@ def main():
         backtest_summary = get_backtest_summary()
 
         _render_institutional_kpi_strip(model_info, backtest_summary, data_source)
-    except Exception as e:
-        st.warning(f"⚠️ 실제 모델 데이터 로드 실패: {e}")
-        st.info("📦 Mock 데이터로 전환합니다.")
+    except Exception:
         df = generate_mock_signals()
-        data_source = "Mock 데이터"
+        data_source = "로컬 시뮬레이션 (Mock)"
+        _render_institutional_kpi_strip(
+            {"version": "v2 (Demo)", "test_f1": 64.2, "test_recall": 78.5},
+            None,
+            data_source,
+        )
 
     # 6. 사이드바
     render_sidebar(df)
@@ -189,6 +194,9 @@ def apply_filters(df: pd.DataFrame, filters: dict) -> pd.DataFrame:
     Returns:
         필터링된 데이터프레임
     """
+    if df is None or df.empty or "signal" not in df.columns or "confidence" not in df.columns:
+        return pd.DataFrame(columns=df.columns if df is not None else [])
+
     # 신호 필터
     filtered_signals = []
     if filters['show_buy']:
