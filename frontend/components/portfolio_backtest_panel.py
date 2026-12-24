@@ -129,7 +129,7 @@ def _render_equity_curve_chart(equity_df: pd.DataFrame, weight_label: str) -> No
                 y=equity_df["portfolio_value"],
                 mode="lines",
                 name=f"AI 포트폴리오 ({weight_label})",
-                line=dict(color="#10b981", width=2.6),
+                line=dict(color="#38BDF8", width=2.4),
             )
         )
         fig.add_trace(
@@ -138,19 +138,32 @@ def _render_equity_curve_chart(equity_df: pd.DataFrame, weight_label: str) -> No
                 y=equity_df["benchmark_value"],
                 mode="lines",
                 name="섹터 동일비중 Buy & Hold",
-                line=dict(color="#94a3b8", width=2.0, dash="dash"),
+                line=dict(color="#9CA3AF", width=1.8, dash="dash"),
             )
         )
         fig.update_layout(
-            title="📈 포트폴리오 vs 섹터 Buy & Hold 자산곡선 (원)",
+            title=dict(
+                text="📈 포트폴리오 vs 섹터 Buy & Hold 자산곡선 (원)",
+                font=dict(color="#F3F4F6", size=14),
+            ),
             xaxis_title="날짜",
             yaxis_title="평가금액 (원)",
             height=380,
             margin=dict(l=10, r=10, t=45, b=10),
-            plot_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="#0B0F19",
             paper_bgcolor="rgba(0,0,0,0)",
+            font=dict(color="#9CA3AF", size=11),
+            xaxis=dict(gridcolor="#1F2937", zerolinecolor="#1F2937"),
+            yaxis=dict(gridcolor="#1F2937", zerolinecolor="#374151"),
             hovermode="x unified",
-            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+            legend=dict(
+                orientation="h",
+                yanchor="bottom",
+                y=1.02,
+                xanchor="right",
+                x=1,
+                font=dict(color="#F3F4F6"),
+            ),
         )
         st.plotly_chart(fig, use_container_width=True)
     else:
@@ -181,12 +194,17 @@ def _render_correlation_heatmap(corr_df: pd.DataFrame) -> None:
             )
         )
         heatmap_fig.update_layout(
-            title="🔥 종목 간 수익률 상관관계 히트맵 (Correlation Matrix)",
+            title=dict(
+                text="🔥 종목 간 수익률 상관관계 히트맵 (Correlation Matrix)",
+                font=dict(color="#F3F4F6", size=14),
+            ),
             height=420,
             margin=dict(l=10, r=10, t=45, b=10),
-            plot_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="#0B0F19",
             paper_bgcolor="rgba(0,0,0,0)",
-            yaxis=dict(autorange="reversed"),
+            font=dict(color="#9CA3AF", size=11),
+            xaxis=dict(gridcolor="#1F2937"),
+            yaxis=dict(autorange="reversed", gridcolor="#1F2937"),
         )
         st.plotly_chart(heatmap_fig, use_container_width=True)
     else:

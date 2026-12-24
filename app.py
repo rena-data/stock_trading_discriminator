@@ -8,6 +8,8 @@
 - frontend/services: API 클라이언트 (향후 FastAPI 연동)
 """
 
+import html
+
 import pandas as pd
 import streamlit as st
 
@@ -77,23 +79,7 @@ def main():
         model_info = get_model_info()
         backtest_summary = get_backtest_summary()
 
-        # 모델 정보 표시
-        st.info(f"""
-        **🤖 모델 정보**
-        버전: {model_info['version']} |
-        테스트 F1: {model_info['test_f1']:.2f}% |
-        재현율: {model_info['test_recall']:.1f}% |
-        데이터: {data_source}
-        """)
-
-        # 백테스팅 요약 표시
-        if backtest_summary:
-            st.success(f"""
-            **📊 백테스팅 성과 (1.5년)**
-            평균 수익률: {backtest_summary['avg_return']:.2f}% |
-            평균 샤프비율: {backtest_summary['avg_sharpe']:.2f} |
-            승률: {backtest_summary['profitable_stocks']}/{backtest_summary['total_stocks']} ({backtest_summary['win_rate']:.1f}%)
-            """)
+        _render_institutional_kpi_strip(model_info, backtest_summary, data_source)
     except Exception as e:
         st.warning(f"⚠️ 실제 모델 데이터 로드 실패: {e}")
         st.info("📦 Mock 데이터로 전환합니다.")
@@ -120,6 +106,76 @@ def main():
 
     # 12. 푸터
     render_footer()
+
+
+def _render_institutional_kpi_strip(
+    model_info: dict,
+    backtest_summary: dict | None,
+    data_source: str,
+) -> None:
+    """모델 메타데이터 및 백테스팅 핵심 지표를 단일 행 KPI 스트립으로 렌더링."""
+    version_text = str(model_info.get("version", "-"))
+    source_text = str(data_source)
+    test_f1 = float(model_info.get("test_f1", 0.0))
+    test_recall = float(model_info.get("test_recall", 0.0))
+
+    items = [
+        (
+            "Model",
+            version_text,
+            "accent",
+            source_text,
+        ),
+        (
+            "Test F1 / Recall",
+            f"{test_f1:.2f}%",
+            "",
+            f"Recall {test_recall:.1f}%",
+        ),
+    ]
+
+    if backtest_summary:
+        avg_return = float(backtest_summary.get("avg_return", 0.0))
+        avg_sharpe = float(backtest_summary.get("avg_sharpe", 0.0))
+        profitable = int(backtest_summary.get("profitable_stocks", 0))
+        total = int(backtest_summary.get("total_stocks", 0))
+        win_rate = float(backtest_summary.get("win_rate", 0.0))
+        return_cls = "up" if avg_return >= 0 else "down"
+
+        items.extend(
+            [
+                (
+                    "1.5Y Avg Return",
+                    f"{avg_return:+.2f}%",
+                    return_cls,
+                    "Backtest Mean",
+                ),
+                (
+                    "Avg Sharpe",
+                    f"{avg_sharpe:.2f}",
+                    "",
+                    "Risk-Adjusted",
+                ),
+                (
+                    "Win Rate",
+                    f"{win_rate:.1f}%",
+                    "accent",
+                    f"{profitable}/{total} stocks",
+                ),
+            ]
+        )
+
+    cells_html = "".join(
+        (
+            '<div class="kpi-strip-item">'
+            f'<div class="kpi-strip-label">{html.escape(label)}</div>'
+            f'<div class="kpi-strip-value {html.escape(value_cls)}">{html.escape(value)}</div>'
+            f'<div class="kpi-strip-sub">{html.escape(sub)}</div>'
+            "</div>"
+        )
+        for label, value, value_cls, sub in items
+    )
+    st.markdown(f'<div class="kpi-summary-strip">{cells_html}</div>', unsafe_allow_html=True)
 
 
 def apply_filters(df: pd.DataFrame, filters: dict) -> pd.DataFrame:

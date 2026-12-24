@@ -3,10 +3,11 @@
 Plotly를 사용한 주식 차트 생성
 """
 
-import plotly.graph_objects as go
-import pandas as pd
-import numpy as np
 from datetime import datetime
+
+import numpy as np
+import pandas as pd
+import plotly.graph_objects as go
 
 
 def create_price_chart(ticker_name: str, current_price: float, days: int = 30):
@@ -42,20 +43,22 @@ def create_price_chart(ticker_name: str, current_price: float, days: int = 30):
         y=prices,
         mode='lines',
         name='가격',
-        line=dict(color='#667eea', width=2),
+        line=dict(color='#38BDF8', width=2),
         fill='tozeroy',
-        fillcolor='rgba(102, 126, 234, 0.1)'
+        fillcolor='rgba(56, 189, 248, 0.12)'
     ))
 
     fig.update_layout(
-        title=f"{ticker_name} 최근 {days}일 추이",
+        title=dict(text=f"{ticker_name} 최근 {days}일 추이", font=dict(color='#F3F4F6', size=12)),
         xaxis_title="날짜",
         yaxis_title="가격 (₩)",
         height=250,
         margin=dict(l=0, r=0, t=40, b=0),
-        plot_bgcolor='rgba(0,0,0,0)',
+        plot_bgcolor='#0B0F19',
         paper_bgcolor='rgba(0,0,0,0)',
-        font=dict(size=10),
+        font=dict(color='#9CA3AF', size=10),
+        xaxis=dict(gridcolor='#1F2937', zerolinecolor='#1F2937'),
+        yaxis=dict(gridcolor='#1F2937', zerolinecolor='#1F2937'),
         showlegend=False
     )
 

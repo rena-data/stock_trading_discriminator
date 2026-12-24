@@ -143,7 +143,7 @@ def _render_charts(chart_df: pd.DataFrame) -> None:
                 y=chart_df["strategy_return_pct"],
                 mode="lines",
                 name="AI 전략 누적 수익률 (%)",
-                line=dict(color="#10b981", width=2.5),
+                line=dict(color="#38BDF8", width=2.4),
             )
         )
         return_fig.add_trace(
@@ -152,20 +152,30 @@ def _render_charts(chart_df: pd.DataFrame) -> None:
                 y=chart_df["buy_hold_return_pct"],
                 mode="lines",
                 name="Buy & Hold 누적 수익률 (%)",
-                line=dict(color="#94a3b8", width=2, dash="dash"),
+                line=dict(color="#9CA3AF", width=1.8, dash="dash"),
             )
         )
-        return_fig.add_hline(y=0.0, line_width=1, line_dash="dot", line_color="rgba(148,163,184,0.5)")
+        return_fig.add_hline(y=0.0, line_width=1, line_dash="dot", line_color="#374151")
         return_fig.update_layout(
-            title="📈 전략 vs Buy & Hold 누적 수익률 비교 (%)",
+            title=dict(text="📈 전략 vs Buy & Hold 누적 수익률 비교 (%)", font=dict(color="#F3F4F6", size=14)),
             xaxis_title="날짜",
             yaxis_title="누적 수익률 (%)",
             height=360,
             margin=dict(l=10, r=10, t=45, b=10),
-            plot_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="#0B0F19",
             paper_bgcolor="rgba(0,0,0,0)",
+            font=dict(color="#9CA3AF", size=11),
+            xaxis=dict(gridcolor="#1F2937", zerolinecolor="#1F2937"),
+            yaxis=dict(gridcolor="#1F2937", zerolinecolor="#374151"),
             hovermode="x unified",
-            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+            legend=dict(
+                orientation="h",
+                yanchor="bottom",
+                y=1.02,
+                xanchor="right",
+                x=1,
+                font=dict(color="#F3F4F6"),
+            ),
         )
         st.plotly_chart(return_fig, use_container_width=True)
 
@@ -177,19 +187,22 @@ def _render_charts(chart_df: pd.DataFrame) -> None:
                 y=chart_df["drawdown_pct"],
                 mode="lines",
                 name="전략 낙폭 (Drawdown %)",
-                line=dict(color="#ef4444", width=1.8),
+                line=dict(color="#3B82F6", width=1.8),
                 fill="tozeroy",
-                fillcolor="rgba(239, 68, 68, 0.22)",
+                fillcolor="rgba(59, 130, 246, 0.18)",
             )
         )
         dd_fig.update_layout(
-            title="🌊 Drawdown (Underwater) 차트",
+            title=dict(text="🌊 Drawdown (Underwater) 차트", font=dict(color="#F3F4F6", size=14)),
             xaxis_title="날짜",
             yaxis_title="고점 대비 낙폭 (%)",
             height=260,
             margin=dict(l=10, r=10, t=45, b=10),
-            plot_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="#0B0F19",
             paper_bgcolor="rgba(0,0,0,0)",
+            font=dict(color="#9CA3AF", size=11),
+            xaxis=dict(gridcolor="#1F2937", zerolinecolor="#1F2937"),
+            yaxis=dict(gridcolor="#1F2937", zerolinecolor="#374151"),
             hovermode="x unified",
             showlegend=False,
         )
@@ -291,13 +304,19 @@ def _render_grid_search_heatmap(
                 )
             )
             fig.update_layout(
-                title="🔥 손절(Stop-Loss) × 익절(Take-Profit) Sharpe Ratio 히트맵",
+                title=dict(
+                    text="🔥 손절(Stop-Loss) × 익절(Take-Profit) Sharpe Ratio 히트맵",
+                    font=dict(color="#F3F4F6", size=14),
+                ),
                 xaxis_title="익절라인 (Take-Profit)",
                 yaxis_title="손절라인 (Stop-Loss)",
                 height=360,
                 margin=dict(l=10, r=10, t=45, b=10),
-                plot_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="#0B0F19",
                 paper_bgcolor="rgba(0,0,0,0)",
+                font=dict(color="#9CA3AF", size=11),
+                xaxis=dict(gridcolor="#1F2937"),
+                yaxis=dict(gridcolor="#1F2937"),
             )
             st.plotly_chart(fig, use_container_width=True)
         else:
