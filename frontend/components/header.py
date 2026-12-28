@@ -1,16 +1,29 @@
 """
 헤더 컴포넌트
-메인 헤더, 서브 헤더, 업데이트 시간 표시
+기관 리서치 데스크 스타일 메인 헤더, 업데이트 시간 및 장 상태 배너
 """
 
-import streamlit as st
+import html
 from datetime import datetime
+
+import streamlit as st
 
 
 def render_header():
     """메인 헤더 렌더링"""
-    st.markdown('<div class="main-header">📊 오늘 주식, 살까? 말까?</div>', unsafe_allow_html=True)
-    st.markdown('<div class="sub-header">🇰🇷 한국 주식 AI 매매 신호 예측 시스템</div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div class="terminal-hero">'
+        '<div class="terminal-hero-eyebrow">'
+        '<span class="terminal-pulse-dot"></span>'
+        'QUANT RESEARCH TERMINAL · KRX SEMICONDUCTOR AI'
+        '</div>'
+        '<div class="main-header">Stock Signal AI · 오늘 주식, 살까? 말까?</div>'
+        '<div class="sub-header">'
+        'PyTorch LSTM · 멀티팩터 앙상블 · ATR 동적 리스크 관리 기반 한국 반도체 AI 매매 신호 데스크'
+        '</div>'
+        '</div>',
+        unsafe_allow_html=True,
+    )
 
 
 def render_update_time_and_status(market_status: dict):
@@ -24,19 +37,33 @@ def render_update_time_and_status(market_status: dict):
             - message: 상세 메시지
     """
     now = datetime.now()
+    is_open = bool(market_status.get("is_open"))
+    status_text = html.escape(str(market_status.get("status", "")))
+    message_text = html.escape(str(market_status.get("message", "")))
+    status_class = "" if is_open else "closed"
+    dot_class = "is-open" if is_open else "is-closed"
 
-    col_time, col_status = st.columns([2, 1])
+    col_time, col_status = st.columns([2.2, 1])
 
     with col_time:
         st.markdown(
-            f'<div class="info-box">⏰ 마지막 업데이트: {now.strftime("%Y년 %m월 %d일 %H:%M:%S")} | 📡 실시간 AI 분석 중</div>',
-            unsafe_allow_html=True
+            f'<div class="info-box">'
+            f'<span class="info-box-tag">LIVE FEED</span>'
+            f'<span>마지막 업데이트 <strong>{now.strftime("%Y.%m.%d %H:%M:%S")}</strong></span>'
+            f'<span class="info-box-sep">·</span>'
+            f'<span>실시간 AI 퀀트 시그널 엔진 가동 중</span>'
+            f'</div>',
+            unsafe_allow_html=True,
         )
 
     with col_status:
-        status_class = "" if market_status["is_open"] else "closed"
-        status_icon = "🟢" if market_status["is_open"] else "⚪"
         st.markdown(
-            f'<div class="market-status {status_class}">{status_icon} {market_status["status"]}<br><small>{market_status["message"]}</small></div>',
-            unsafe_allow_html=True
+            f'<div class="market-status {status_class}">'
+            f'<div class="market-status-head">'
+            f'<span class="market-status-dot {dot_class}"></span>'
+            f'<span>{status_text}</span>'
+            f'</div>'
+            f'<small>{message_text}</small>'
+            f'</div>',
+            unsafe_allow_html=True,
         )
