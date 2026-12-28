@@ -3,17 +3,17 @@
 FastAPI 백엔드를 통해 예측 결과 및 백테스팅 결과를 불러와 Streamlit에 제공
 """
 
-import pandas as pd
-import os
 import sys
 from pathlib import Path
+
+import pandas as pd
 
 # 프로젝트 루트 경로 추가
 project_root = Path(__file__).parent.parent.parent
 sys.path.append(str(project_root))
 
 # API 클라이언트 임포트
-from frontend.services.api_client import api_client
+from frontend.services.api_client import api_client  # noqa: E402
 
 
 def generate_real_signals():
@@ -66,6 +66,7 @@ def generate_real_signals():
             "sector": signal_data.get("sector"),
             "signal": signal_data.get("signal"),
             "confidence": signal_data.get("confidence"),
+            "probability": signal_data.get("probability"),
             "current_price": signal_data.get("current_price"),
             "target_price": signal_data.get("target_price"),
             "stop_loss": signal_data.get("stop_loss"),

@@ -26,6 +26,7 @@ from frontend.components.news_section import render_news_section
 from frontend.components.portfolio_backtest_panel import render_portfolio_backtest_panel
 from frontend.components.sidebar import render_sidebar
 from frontend.components.signal_card import render_signal_cards
+from frontend.components.strategic_quant_panel import render_strategic_quant_panel
 
 # 유틸리티 import
 from frontend.utils.market_utils import get_market_status
@@ -107,7 +108,8 @@ def main():
     render_comparison_table(df)
 
     # 11. 탭으로 구분된 신호 카드
-    render_tabs_with_signals(df_filtered)
+    kospi_current = market_indices.get("KOSPI", {}).get("current") if isinstance(market_indices, dict) else None
+    render_tabs_with_signals(df_filtered, df_all=df, benchmark_value=kospi_current)
 
     # 12. 푸터
     render_footer()
@@ -224,20 +226,26 @@ def apply_filters(df: pd.DataFrame, filters: dict) -> pd.DataFrame:
     return df_filtered
 
 
-def render_tabs_with_signals(df_filtered: pd.DataFrame):
+def render_tabs_with_signals(
+    df_filtered: pd.DataFrame,
+    df_all: pd.DataFrame | None = None,
+    benchmark_value: float | None = None,
+):
     """
     탭으로 구분된 신호 카드 렌더링
 
     Args:
         df_filtered: 필터링된 데이터프레임
+        df_all: 전체 원본 신호 데이터프레임 (모의투자/앙상블 탭용)
     """
-    tab1, tab2, tab3, tab4, tab5 = st.tabs(
+    tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs(
         [
             "📋 전체 신호",
             "🟢 매수 추천",
             "🔴 매도 추천",
             "🎛️ 실전 백테스트 시뮬레이터",
             "📊 7종목 포트폴리오 비교",
+            "🛡️ 모의투자 & ATR·앙상블",
         ]
     )
 
@@ -273,6 +281,12 @@ def render_tabs_with_signals(df_filtered: pd.DataFrame):
 
     with tab5:
         render_portfolio_backtest_panel()
+
+    with tab6:
+        render_strategic_quant_panel(
+            df_all if df_all is not None else df_filtered,
+            benchmark_value=benchmark_value,
+        )
 
 
 if __name__ == "__main__":
