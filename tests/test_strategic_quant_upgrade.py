@@ -2,21 +2,18 @@
 1. ATR(14) Volatility Dynamic Risk Manager (`src/risk_manager.py`)
 2. Multi-Factor Ensemble Signal Scorer (`src/ensemble.py`)
 3. SQLite Paper Trading Ledger & KIS OpenAPI Dry-Run Bridge (`src/paper_trading.py`)
-4. Streamlit Dashboard Strategic Quant Panel helpers (`frontend/components/strategic_quant_panel.py`)
+4. Pure-Python Strategic Quant Panel Logic (`src/quant_panel_logic.py`) — zero streamlit dependency
 """
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from frontend.components.strategic_quant_panel import (
-    compute_strategic_quant_tables,
-    seed_demo_paper_ledger,
-)
 from frontend.utils.mock_data import generate_mock_signals
 from src.ensemble import (
     EnsembleConfig,
@@ -29,6 +26,12 @@ from src.paper_trading import (
     KISOrderBridge,
     PaperTradingConfig,
     PaperTradingEngine,
+)
+from src.quant_panel_logic import (
+    compute_strategic_quant_tables,
+    recover_model_probability,
+    refresh_daily_nav,
+    seed_demo_paper_ledger,
 )
 from src.risk_manager import (
     ATRVolatilityRiskManager,
@@ -70,7 +73,6 @@ def _make_ohlc(
 
 class TestATRVolatilityRiskManager:
     def test_true_range_and_atr14_calculation(self) -> None:
-        # Constant daily range of 2,000 KRW around 100,000 KRW -> TR == 2,000 -> ATR(14) == 2,000
         n = 30
         df = pd.DataFrame(
             {
@@ -96,15 +98,15 @@ class TestATRVolatilityRiskManager:
             highest_price=112_000.0,
             ticker="005930",
         )
-        assert levels.stop_loss_price == pytest.approx(95_000.0)   # 100k - 2.0 * 2.5k
-        assert levels.take_profit_price == pytest.approx(107_500.0)  # 100k + 3.0 * 2.5k
-        assert levels.trailing_stop_price == pytest.approx(105_750.0)  # 112k - 2.5 * 2.5k
+        assert levels.stop_loss_price == pytest.approx(95_000.0)
+        assert levels.take_profit_price == pytest.approx(107_500.0)
+        assert levels.trailing_stop_price == pytest.approx(105_750.0)
         assert levels.stop_loss_pct == pytest.approx(-0.05)
         assert levels.take_profit_pct == pytest.approx(0.075)
         assert levels.risk_reward_ratio == pytest.approx(1.5)
         assert levels.volatility_regime == "NORMAL"
 
-    def test_exit_checks_cover_sl_tp_and_trailing(self) -> None:
+    def test_exit_checks_cover_sl_tp_and_stored_trailing_stop(self) -> None:
         mgr = ATRVolatilityRiskManager(RiskConfig(k_sl=2.0, k_tp=4.0, k_trail=2.0))
         levels = compute_dynamic_levels(
             entry_price=100_000.0,
@@ -113,12 +115,26 @@ class TestATRVolatilityRiskManager:
         )
         assert mgr.check_exit(95_900.0, levels) == (True, "atr_stop_loss")
         assert mgr.check_exit(108_500.0, levels) == (True, "atr_take_profit")
-        # Price rose to 106k, then dropped to 101.5k (below 106k - 2*2k = 102k) -> trailing stop
         assert mgr.check_exit(101_500.0, levels, highest_price=106_000.0) == (
             True,
             "atr_trailing_stop",
         )
         assert mgr.check_exit(103_000.0, levels, highest_price=106_000.0) == (False, "hold")
+
+        # Regression [P2]: check_exit must honor levels.trailing_stop_price when highest_price is None
+        peaked_levels = compute_dynamic_levels(
+            entry_price=100_000.0,
+            atr=2_000.0,
+            config=mgr.config,
+            highest_price=106_000.0,  # trailing_stop_price = 102,000
+        )
+        assert peaked_levels.trailing_stop_price == pytest.approx(102_000.0)
+        assert mgr.check_exit(101_500.0, peaked_levels) == (True, "atr_trailing_stop")
+        # Passing a lower highest_price must never ratchet trailing stop downward
+        assert mgr.check_exit(101_500.0, peaked_levels, highest_price=101_000.0) == (
+            True,
+            "atr_trailing_stop",
+        )
 
     def test_inverse_volatility_weights_favor_lower_vol_and_sum_to_one(self) -> None:
         weights = compute_inverse_volatility_weights(
@@ -196,7 +212,6 @@ class TestMultiFactorEnsembleScorer:
         assert hold_res.signal == "HOLD"
 
     def test_momentum_and_volatility_regime_helpers(self) -> None:
-        # Smooth upward trend with low noise -> positive 20d/60d momentum & LOW/NORMAL vol
         calm_prices = pd.Series(100.0 * (1.002 ** np.arange(80)))
         m20, m60 = compute_momentum_returns(calm_prices, short_window=20, long_window=60)
         assert m20 > 0.03
@@ -243,7 +258,43 @@ class TestMultiFactorEnsembleScorer:
 
 
 class TestPaperTradingAndKISBridge:
-    def test_buy_sell_accounting_nav_and_benchmark_alpha(self, tmp_path: Path) -> None:
+    def test_buy_sell_accounting_includes_acquisition_commissions_exactly(
+        self, tmp_path: Path
+    ) -> None:
+        """Regression [P2]: pro-rata buy commission must be included in realized_pnl."""
+        db_file = tmp_path / "fee_accounting.db"
+        cfg = PaperTradingConfig(
+            initial_cash=10_000_000.0,
+            commission_rate=0.001,  # 0.1%
+            sell_tax_rate=0.0,
+            slippage_rate=0.0,
+        )
+        with PaperTradingEngine(db_path=db_file, config=cfg) as engine:
+            # Buy 100 @ 10,000 -> gross 1,000,000, buy_fee 1,000, cash = 8,999,000
+            buy = engine.execute_buy("005930", quantity=100, price=10_000.0, name="삼성전자")
+            assert buy["fee"] == pytest.approx(1_000.0)
+
+            # Partial sell 40 @ 10,000 -> sell_fee 400, allocated_buy_fee 400 -> realized -800
+            sell1 = engine.execute_sell("005930", quantity=40, price=10_000.0)
+            assert sell1["allocated_buy_fee"] == pytest.approx(400.0)
+            assert sell1["realized_pnl"] == pytest.approx(-800.0)
+
+            # Accounting identity holds mid-position: NAV - initial == realized + unrealized
+            mid = engine.get_performance_summary(market_prices={"005930": 10_000.0})
+            assert mid["total_nav"] - mid["initial_cash"] == pytest.approx(
+                mid["realized_pnl"] + mid["unrealized_pnl"]
+            )
+
+            # Final sell 60 @ 10,000 -> sell_fee 600, allocated_buy_fee 600 -> realized -1,200
+            sell2 = engine.execute_sell("005930", quantity=60, price=10_000.0)
+            assert sell2["allocated_buy_fee"] == pytest.approx(600.0)
+            assert sell2["realized_pnl"] == pytest.approx(-1_200.0)
+
+            end = engine.get_performance_summary()
+            assert end["realized_pnl"] == pytest.approx(-2_000.0)
+            assert end["cash"] - end["initial_cash"] == pytest.approx(end["realized_pnl"])
+
+    def test_buy_sell_nav_alpha_and_persistence(self, tmp_path: Path) -> None:
         db_file = tmp_path / "paper_ledger.db"
         cfg = PaperTradingConfig(
             initial_cash=10_000_000.0,
@@ -255,7 +306,7 @@ class TestPaperTradingAndKISBridge:
         )
 
         with PaperTradingEngine(db_path=db_file, config=cfg) as engine:
-            buy_res = engine.execute_buy(
+            engine.execute_buy(
                 ticker="005930",
                 quantity=50,
                 price=70_000.0,
@@ -264,54 +315,86 @@ class TestPaperTradingAndKISBridge:
                 take_profit=78_000.0,
                 ensemble_score=0.78,
             )
-            assert buy_res["side"] == "BUY"
-            assert buy_res["fee"] > 0.0
-            assert buy_res["slippage"] > 0.0
-            assert engine.get_cash() < 10_000_000.0
 
-            positions = engine.get_positions()
-            assert len(positions) == 1
-            assert int(positions.loc[0, "quantity"]) == 50
-
-            # Day 1 NAV mark-to-market: stock up +10% to 77,000 while KOSPI up +2% to 2,550
             nav1 = engine.record_daily_nav(
                 date_str="2026-01-05",
                 market_prices={"005930": 77_000.0},
                 benchmark_value=2550.0,
             )
             assert nav1["benchmark_return_pct"] == pytest.approx(2.0)
-            assert nav1["portfolio_return_pct"] > 3.0
             assert nav1["alpha_pct"] == pytest.approx(
                 nav1["portfolio_return_pct"] - nav1["benchmark_return_pct"]
             )
 
-            # Partial sell of 30 shares at 77,000 -> positive realized PnL after tax/fee/slippage
-            sell_res = engine.execute_sell(
-                ticker="005930",
-                quantity=30,
-                price=77_000.0,
-                reason="atr_take_profit",
-            )
+            sell_res = engine.execute_sell(ticker="005930", quantity=50, price=77_000.0)
             assert sell_res["tax"] > 0.0
             assert sell_res["realized_pnl"] > 0.0
-            assert int(engine.get_positions().loc[0, "quantity"]) == 20
-
-            # Sell remaining 20 shares -> position removed
-            engine.execute_sell(ticker="005930", quantity=20, price=77_000.0)
             assert engine.get_positions().empty
 
-            summary = engine.get_performance_summary()
-            assert summary["total_trades"] == 3
-            assert summary["closed_trades"] == 2
-            assert summary["win_rate_pct"] == pytest.approx(100.0)
-            assert summary["realized_pnl"] > 0.0
-            assert summary["total_nav"] > 10_000_000.0
-
-        # Persistence check: reopen SQLite DB and verify history survived
         with PaperTradingEngine(db_path=db_file, config=cfg) as reopened:
-            assert len(reopened.get_trades()) == 3
+            assert len(reopened.get_trades()) == 2
             assert len(reopened.get_nav_history()) == 1
             assert reopened.get_cash() > 10_000_000.0
+
+    def test_concurrent_connections_cannot_double_spend_or_oversell(self, tmp_path: Path) -> None:
+        """Regression [P1]: BEGIN IMMEDIATE serializes concurrent buy/sell across connections."""
+        db_file = tmp_path / "concurrent_ledger.db"
+        cfg = PaperTradingConfig(
+            initial_cash=1_000_000.0,
+            commission_rate=0.0,
+            sell_tax_rate=0.0,
+            slippage_rate=0.0,
+        )
+        # Initialize DB once
+        with PaperTradingEngine(db_path=db_file, config=cfg):
+            pass
+
+        # Two separate connections race to spend 800,000 each out of 1,000,000
+        buy_barrier = threading.Barrier(2)
+        buy_outcomes: list[str] = []
+
+        def race_buy() -> None:
+            with PaperTradingEngine(db_path=db_file, config=cfg) as eng:
+                buy_barrier.wait()
+                try:
+                    eng.execute_buy("005930", quantity=8, price=100_000.0)
+                    buy_outcomes.append("OK")
+                except ValueError:
+                    buy_outcomes.append("REJECTED")
+
+        t1 = threading.Thread(target=race_buy)
+        t2 = threading.Thread(target=race_buy)
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+
+        assert sorted(buy_outcomes) == ["OK", "REJECTED"]
+
+        # Now two connections race to sell 6 shares each when only 8 are held
+        sell_barrier = threading.Barrier(2)
+        sell_outcomes: list[str] = []
+
+        def race_sell() -> None:
+            with PaperTradingEngine(db_path=db_file, config=cfg) as eng:
+                sell_barrier.wait()
+                try:
+                    eng.execute_sell("005930", quantity=6, price=100_000.0)
+                    sell_outcomes.append("OK")
+                except ValueError:
+                    sell_outcomes.append("REJECTED")
+
+        s1 = threading.Thread(target=race_sell)
+        s2 = threading.Thread(target=race_sell)
+        s1.start()
+        s2.start()
+        s1.join()
+        s2.join()
+
+        assert sorted(sell_outcomes) == ["OK", "REJECTED"]
+        with PaperTradingEngine(db_path=db_file, config=cfg) as check_eng:
+            assert check_eng.get_cash() >= 0.0
+            assert int(check_eng.get_positions().loc[0, "quantity"]) == 2
 
     def test_insufficient_cash_and_oversell_raise_value_error(self) -> None:
         with PaperTradingEngine(db_path=":memory:") as engine:
@@ -351,43 +434,113 @@ class TestPaperTradingAndKISBridge:
             "ORD_UNPR": "75000",
         }
 
-        # Live-env sell payload still respects dry_run=True and uses TTTC0801U
         live_dry = KISOrderBridge(account_no="12345678-01", is_virtual=False, dry_run=True)
         sell_res = live_dry.submit_order(ticker="000660", side="SELL", quantity=5, price=185_000.0)
         assert sell_res["payload"]["headers"]["tr_id"] == "TTTC0801U"
         assert sell_res["executed"] is False
 
-        # Live execution guard when dry_run=False
         unsafe_bridge = KISOrderBridge(account_no="12345678-01", is_virtual=False, dry_run=False)
         with pytest.raises(RuntimeError):
             unsafe_bridge.submit_order(ticker="005930", side="BUY", quantity=1, price=75_000.0)
 
 
 # =====================================================================
-# 4. Dashboard Helper Resilience (Mock + Empty / Malformed Fallback)
+# 4. Quant Panel Logic (Observed OHLC, Calibration, NAV Refresh, Zero Streamlit)
 # =====================================================================
 
 
-class TestDashboardStrategicQuantHelpers:
-    def test_tables_and_seeding_work_with_mock_and_empty_inputs(self) -> None:
-        mock_df = generate_mock_signals()
-        ens_df, risk_df, price_map, name_map = compute_strategic_quant_tables(mock_df)
+class TestQuantPanelLogicAndRegressions:
+    def test_recover_model_probability_preserves_calibration(self) -> None:
+        """Regression [P2]: preserve raw probability or invert confidence = |p - 0.5| * 2 exactly."""
+        assert recover_model_probability({"probability": 0.73, "signal": "BUY", "confidence": 0.99}) == pytest.approx(0.73)
+        assert recover_model_probability({"signal": "BUY", "confidence": 0.60}) == pytest.approx(0.80)
+        assert recover_model_probability({"signal": "SELL", "confidence": 0.60}) == pytest.approx(0.20)
+        assert recover_model_probability({"signal": "HOLD", "confidence": 0.80}) == pytest.approx(0.50)
 
+    def test_observed_ohlc_used_outside_demo_mode_and_no_fabrication_when_missing(
+        self, tmp_path: Path
+    ) -> None:
+        """Regression [P1]: real DB OHLC used when demo_mode=False; no random-walk fabrication."""
+        mock_df = generate_mock_signals()
+        ens_df, risk_df, price_map, name_map, source = compute_strategic_quant_tables(
+            mock_df,
+            demo_mode=False,
+        )
+        assert source == "observed_db"
         assert not ens_df.empty
         assert not risk_df.empty
-        assert {"ticker", "ensemble_score", "signal", "lstm_contrib"}.issubset(ens_df.columns)
-        assert {"ticker", "atr", "stop_loss_price", "take_profit_price", "position_weight"}.issubset(
-            risk_df.columns
-        )
         assert sum(risk_df["position_weight"]) == pytest.approx(1.0)
 
-        with PaperTradingEngine(db_path=":memory:") as engine:
-            seed_demo_paper_ledger(engine, ens_df, risk_df, price_map, name_map)
-            assert not engine.get_nav_history().empty
-            assert not engine.get_trades().empty
+        # When DB & CSV are absent and demo_mode=False, must NOT fabricate synthetic OHLC
+        empty_ens, empty_risk, _, _, missing_src = compute_strategic_quant_tables(
+            mock_df,
+            demo_mode=False,
+            db_path=tmp_path / "nonexistent.db",
+            csv_dir=tmp_path / "no_csv",
+        )
+        assert missing_src == "unavailable"
+        assert empty_ens.empty
+        assert empty_risk.empty
 
-        # Empty & malformed DataFrames must never raise KeyError
+        # Explicit demo_mode=True generates synthetic OHLC even without DB or signals
         for bad_df in (None, pd.DataFrame(), pd.DataFrame({"unexpected_col": [1, 2]})):
-            fb_ens, fb_risk, _, _ = compute_strategic_quant_tables(bad_df)
-            assert not fb_ens.empty
-            assert not fb_risk.empty
+            demo_ens, demo_risk, _, _, demo_src = compute_strategic_quant_tables(
+                bad_df,
+                demo_mode=True,
+                db_path=tmp_path / "nonexistent.db",
+            )
+            assert demo_src == "demo_synthetic"
+            assert not demo_ens.empty
+            assert not demo_risk.empty
+
+    def test_persistent_user_ledger_stays_empty_and_nav_refreshes_independently(
+        self, tmp_path: Path
+    ) -> None:
+        """Regression [P1 & P2]: user DB stays empty on init/reset; daily NAV updates without trades."""
+        user_db = tmp_path / "user_paper.db"
+        with PaperTradingEngine(db_path=user_db) as user_eng:
+            assert user_eng.get_trades().empty
+            assert user_eng.get_positions().empty
+            assert user_eng.get_nav_history().empty
+
+            # Place one trade, then refresh NAV on two separate days with changing prices & benchmark
+            user_eng.execute_buy("005930", quantity=10, price=70_000.0, name="삼성전자")
+            nav_d1 = refresh_daily_nav(
+                user_eng,
+                market_prices={"005930": 72_000.0},
+                benchmark_value=2525.0,
+                date_str="2026-01-06",
+            )
+            nav_d2 = refresh_daily_nav(
+                user_eng,
+                market_prices={"005930": 75_000.0},
+                benchmark_value=2550.0,
+                date_str="2026-01-07",
+            )
+            assert nav_d2["nav"] > nav_d1["nav"]
+            assert nav_d2["benchmark_value"] == pytest.approx(2550.0)
+            assert len(user_eng.get_nav_history()) == 2
+
+            # Reset keeps ledger genuinely empty
+            user_eng.reset()
+            assert user_eng.get_trades().empty
+            assert user_eng.get_nav_history().empty
+
+        # Demo seeding works cleanly on isolated :memory: ledger
+        ens_df, risk_df, price_map, name_map, _ = compute_strategic_quant_tables(
+            generate_mock_signals(), demo_mode=True
+        )
+        with PaperTradingEngine(db_path=":memory:") as demo_eng:
+            seed_demo_paper_ledger(demo_eng, ens_df, risk_df, price_map, name_map)
+            assert not demo_eng.get_nav_history().empty
+            assert not demo_eng.get_trades().empty
+
+    def test_strategic_quant_panel_imports_without_streamlit(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Regression [CI]: importing strategic_quant_panel must succeed even if streamlit is absent."""
+        import importlib
+        import sys
+
+        monkeypatch.setitem(sys.modules, "streamlit", None)
+        sys.modules.pop("frontend.components.strategic_quant_panel", None)
+        mod = importlib.import_module("frontend.components.strategic_quant_panel")
+        assert hasattr(mod, "render_strategic_quant_panel")

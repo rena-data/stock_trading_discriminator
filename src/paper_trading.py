@@ -1,9 +1,11 @@
 """SQLite Paper Trading Track Record & KIS OpenAPI Order Bridge.
 
 Provides:
-1. ``PaperTradingEngine``: SQLite-backed ledger tracking virtual cash, open positions,
-   trade executions (with realistic Korean equity fees, sell tax, and slippage),
-   daily NAV curve, and benchmark alpha vs KOSPI / Semiconductor benchmark.
+1. ``PaperTradingEngine``: SQLite-backed ledger tracking virtual cash, open positions
+   (including allocated acquisition commissions), trade executions (with realistic Korean
+   equity fees, sell tax, and slippage), daily NAV curve, and benchmark alpha vs KOSPI.
+   All balance-checking mutations execute inside ``BEGIN IMMEDIATE`` write-locked
+   transactions to prevent concurrent double-spend or oversell races across connections.
 2. ``KISOrderBridge``: Auditable Korea Investment & Securities (KIS) OpenAPI
    order payload generator with safe ``dry_run=True`` default preventing accidental
    live money execution.
@@ -13,10 +15,11 @@ from __future__ import annotations
 
 import sqlite3
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 import pandas as pd
 
@@ -45,8 +48,17 @@ class PaperTradingEngine:
         self.db_path = str(db_path)
         if self.db_path != ":memory:":
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        # isolation_level=None enables explicit BEGIN IMMEDIATE write-locked transactions
+        self._conn = sqlite3.connect(
+            self.db_path,
+            timeout=30.0,
+            isolation_level=None,
+            check_same_thread=False,
+        )
         self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA busy_timeout = 30000")
+        if self.db_path != ":memory:":
+            self._conn.execute("PRAGMA journal_mode = WAL")
         self._init_schema()
         self._ensure_account_initialized()
 
@@ -64,9 +76,21 @@ class PaperTradingEngine:
     def _now_iso(self) -> str:
         return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
+    @contextmanager
+    def _write_transaction(self) -> Iterator[sqlite3.Connection]:
+        """Serialize read-validate-write mutations across connections via BEGIN IMMEDIATE."""
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield self._conn
+            self._conn.execute("COMMIT")
+        except Exception:
+            if self._conn.in_transaction:
+                self._conn.execute("ROLLBACK")
+            raise
+
     def _init_schema(self) -> None:
-        with self._conn:
-            self._conn.executescript(
+        with self._write_transaction() as conn:
+            conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS account_state (
                     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -76,18 +100,32 @@ class PaperTradingEngine:
                     benchmark_start REAL NOT NULL,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
-                );
-
+                )
+                """
+            )
+            conn.execute(
+                """
                 CREATE TABLE IF NOT EXISTS positions (
                     ticker TEXT PRIMARY KEY,
                     name TEXT NOT NULL,
                     quantity INTEGER NOT NULL,
                     avg_price REAL NOT NULL,
+                    buy_fee REAL NOT NULL DEFAULT 0.0,
                     stop_loss REAL,
                     take_profit REAL,
                     updated_at TEXT NOT NULL
-                );
+                )
+                """
+            )
+            # Backwards-compatible migration for existing SQLite files without buy_fee
+            cols = {
+                row["name"] for row in conn.execute("PRAGMA table_info(positions)").fetchall()
+            }
+            if "buy_fee" not in cols:
+                conn.execute("ALTER TABLE positions ADD COLUMN buy_fee REAL NOT NULL DEFAULT 0.0")
 
+            conn.execute(
+                """
                 CREATE TABLE IF NOT EXISTS trades (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     timestamp TEXT NOT NULL,
@@ -104,8 +142,11 @@ class PaperTradingEngine:
                     realized_pnl REAL NOT NULL,
                     reason TEXT NOT NULL,
                     ensemble_score REAL
-                );
-
+                )
+                """
+            )
+            conn.execute(
+                """
                 CREATE TABLE IF NOT EXISTS nav_history (
                     date TEXT PRIMARY KEY,
                     cash REAL NOT NULL,
@@ -115,16 +156,16 @@ class PaperTradingEngine:
                     portfolio_return_pct REAL NOT NULL,
                     benchmark_return_pct REAL NOT NULL,
                     alpha_pct REAL NOT NULL
-                );
+                )
                 """
             )
 
     def _ensure_account_initialized(self) -> None:
-        row = self._conn.execute("SELECT id FROM account_state WHERE id = 1").fetchone()
-        if row is None:
-            now = self._now_iso()
-            with self._conn:
-                self._conn.execute(
+        with self._write_transaction() as conn:
+            row = conn.execute("SELECT id FROM account_state WHERE id = 1").fetchone()
+            if row is None:
+                now = self._now_iso()
+                conn.execute(
                     """
                     INSERT INTO account_state
                         (id, initial_cash, cash, benchmark_name, benchmark_start, created_at, updated_at)
@@ -158,12 +199,12 @@ class PaperTradingEngine:
             raise ValueError("benchmark_start must be positive.")
 
         now = self._now_iso()
-        with self._conn:
-            self._conn.execute("DELETE FROM positions")
-            self._conn.execute("DELETE FROM trades")
-            self._conn.execute("DELETE FROM nav_history")
-            self._conn.execute("DELETE FROM account_state")
-            self._conn.execute(
+        with self._write_transaction() as conn:
+            conn.execute("DELETE FROM positions")
+            conn.execute("DELETE FROM trades")
+            conn.execute("DELETE FROM nav_history")
+            conn.execute("DELETE FROM account_state")
+            conn.execute(
                 """
                 INSERT INTO account_state
                     (id, initial_cash, cash, benchmark_name, benchmark_start, created_at, updated_at)
@@ -181,7 +222,7 @@ class PaperTradingEngine:
 
     def get_positions(self) -> pd.DataFrame:
         df = pd.read_sql_query(
-            "SELECT ticker, name, quantity, avg_price, stop_loss, take_profit, updated_at "
+            "SELECT ticker, name, quantity, avg_price, buy_fee, stop_loss, take_profit, updated_at "
             "FROM positions ORDER BY ticker ASC",
             self._conn,
         )
@@ -218,7 +259,7 @@ class PaperTradingEngine:
         ensemble_score: float | None = None,
         timestamp: str | None = None,
     ) -> dict[str, Any]:
-        """Execute a paper BUY order, deducting cash and updating open positions."""
+        """Execute a paper BUY order atomically under a BEGIN IMMEDIATE write lock."""
         qty = int(quantity)
         px = float(price)
         if not ticker:
@@ -233,54 +274,59 @@ class PaperTradingEngine:
         slippage_cost = (exec_price - px) * qty
         fee = gross_cost * self.config.commission_rate
         total_outflow = gross_cost + fee
-
-        cash = self.get_cash()
-        if total_outflow > cash + 1e-6:
-            raise ValueError(
-                f"Insufficient cash for BUY {ticker}: required {total_outflow:,.0f} > available {cash:,.0f}."
-            )
-
         ts = timestamp or self._now_iso()
         stock_name = str(name or ticker)
 
-        with self._conn:
-            existing = self._conn.execute(
-                "SELECT quantity, avg_price, stop_loss, take_profit FROM positions WHERE ticker = ?",
+        with self._write_transaction() as conn:
+            state_row = conn.execute("SELECT cash FROM account_state WHERE id = 1").fetchone()
+            cash = float(state_row["cash"])
+            if total_outflow > cash + 1e-6:
+                raise ValueError(
+                    f"Insufficient cash for BUY {ticker}: required {total_outflow:,.0f} > available {cash:,.0f}."
+                )
+
+            existing = conn.execute(
+                "SELECT quantity, avg_price, buy_fee, stop_loss, take_profit FROM positions WHERE ticker = ?",
                 (ticker,),
             ).fetchone()
 
             if existing is None:
                 new_qty = qty
                 new_avg = exec_price
-                self._conn.execute(
+                new_buy_fee = fee
+                conn.execute(
                     """
-                    INSERT INTO positions (ticker, name, quantity, avg_price, stop_loss, take_profit, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO positions
+                        (ticker, name, quantity, avg_price, buy_fee, stop_loss, take_profit, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (ticker, stock_name, new_qty, new_avg, stop_loss, take_profit, ts),
+                    (ticker, stock_name, new_qty, new_avg, new_buy_fee, stop_loss, take_profit, ts),
                 )
             else:
                 prev_qty = int(existing["quantity"])
                 prev_avg = float(existing["avg_price"])
+                prev_buy_fee = float(existing["buy_fee"])
                 new_qty = prev_qty + qty
                 new_avg = ((prev_qty * prev_avg) + (qty * exec_price)) / new_qty
+                new_buy_fee = prev_buy_fee + fee
                 sl_val = stop_loss if stop_loss is not None else existing["stop_loss"]
                 tp_val = take_profit if take_profit is not None else existing["take_profit"]
-                self._conn.execute(
+                conn.execute(
                     """
                     UPDATE positions
-                    SET name = ?, quantity = ?, avg_price = ?, stop_loss = ?, take_profit = ?, updated_at = ?
+                    SET name = ?, quantity = ?, avg_price = ?, buy_fee = ?,
+                        stop_loss = ?, take_profit = ?, updated_at = ?
                     WHERE ticker = ?
                     """,
-                    (stock_name, new_qty, new_avg, sl_val, tp_val, ts, ticker),
+                    (stock_name, new_qty, new_avg, new_buy_fee, sl_val, tp_val, ts, ticker),
                 )
 
             new_cash = cash - total_outflow
-            self._conn.execute(
+            conn.execute(
                 "UPDATE account_state SET cash = ?, updated_at = ? WHERE id = 1",
                 (new_cash, ts),
             )
-            cursor = self._conn.execute(
+            cursor = conn.execute(
                 """
                 INSERT INTO trades (
                     timestamp, ticker, name, side, quantity, price, exec_price,
@@ -301,9 +347,10 @@ class PaperTradingEngine:
                     ensemble_score,
                 ),
             )
+            trade_id = cursor.lastrowid
 
         return {
-            "trade_id": cursor.lastrowid,
+            "trade_id": trade_id,
             "timestamp": ts,
             "ticker": ticker,
             "name": stock_name,
@@ -328,7 +375,7 @@ class PaperTradingEngine:
         ensemble_score: float | None = None,
         timestamp: str | None = None,
     ) -> dict[str, Any]:
-        """Execute a paper SELL order, realizing PnL and crediting cash."""
+        """Execute a paper SELL order atomically, including pro-rata buy fees in realized PnL."""
         qty = int(quantity)
         px = float(price)
         if not ticker:
@@ -338,44 +385,52 @@ class PaperTradingEngine:
         if px <= 0.0:
             raise ValueError("price must be positive.")
 
-        existing = self._conn.execute(
-            "SELECT name, quantity, avg_price FROM positions WHERE ticker = ?",
-            (ticker,),
-        ).fetchone()
-        if existing is None or int(existing["quantity"]) < qty:
-            held = 0 if existing is None else int(existing["quantity"])
-            raise ValueError(
-                f"Insufficient position for SELL {ticker}: requested {qty} > held {held}."
-            )
-
         exec_price = px * (1.0 - self.config.slippage_rate)
         gross_proceeds = exec_price * qty
         slippage_cost = (px - exec_price) * qty
         fee = gross_proceeds * self.config.commission_rate
         tax = gross_proceeds * self.config.sell_tax_rate
         net_proceeds = gross_proceeds - fee - tax
-
-        avg_cost = float(existing["avg_price"])
-        realized_pnl = net_proceeds - (avg_cost * qty)
-        stock_name = str(existing["name"])
-        remaining_qty = int(existing["quantity"]) - qty
         ts = timestamp or self._now_iso()
-        new_cash = self.get_cash() + net_proceeds
 
-        with self._conn:
-            if remaining_qty == 0:
-                self._conn.execute("DELETE FROM positions WHERE ticker = ?", (ticker,))
-            else:
-                self._conn.execute(
-                    "UPDATE positions SET quantity = ?, updated_at = ? WHERE ticker = ?",
-                    (remaining_qty, ts, ticker),
+        with self._write_transaction() as conn:
+            existing = conn.execute(
+                "SELECT name, quantity, avg_price, buy_fee FROM positions WHERE ticker = ?",
+                (ticker,),
+            ).fetchone()
+            if existing is None or int(existing["quantity"]) < qty:
+                held = 0 if existing is None else int(existing["quantity"])
+                raise ValueError(
+                    f"Insufficient position for SELL {ticker}: requested {qty} > held {held}."
                 )
 
-            self._conn.execute(
+            held_qty = int(existing["quantity"])
+            avg_cost = float(existing["avg_price"])
+            held_buy_fee = float(existing["buy_fee"])
+            allocated_buy_fee = held_buy_fee * (qty / held_qty)
+            remaining_buy_fee = max(0.0, held_buy_fee - allocated_buy_fee)
+
+            # Realized PnL accounts for both allocated acquisition commission and sell fee/tax
+            realized_pnl = net_proceeds - (avg_cost * qty + allocated_buy_fee)
+            stock_name = str(existing["name"])
+            remaining_qty = held_qty - qty
+
+            state_row = conn.execute("SELECT cash FROM account_state WHERE id = 1").fetchone()
+            new_cash = float(state_row["cash"]) + net_proceeds
+
+            if remaining_qty == 0:
+                conn.execute("DELETE FROM positions WHERE ticker = ?", (ticker,))
+            else:
+                conn.execute(
+                    "UPDATE positions SET quantity = ?, buy_fee = ?, updated_at = ? WHERE ticker = ?",
+                    (remaining_qty, remaining_buy_fee, ts, ticker),
+                )
+
+            conn.execute(
                 "UPDATE account_state SET cash = ?, updated_at = ? WHERE id = 1",
                 (new_cash, ts),
             )
-            cursor = self._conn.execute(
+            cursor = conn.execute(
                 """
                 INSERT INTO trades (
                     timestamp, ticker, name, side, quantity, price, exec_price,
@@ -398,9 +453,10 @@ class PaperTradingEngine:
                     ensemble_score,
                 ),
             )
+            trade_id = cursor.lastrowid
 
         return {
-            "trade_id": cursor.lastrowid,
+            "trade_id": trade_id,
             "timestamp": ts,
             "ticker": ticker,
             "name": stock_name,
@@ -409,6 +465,7 @@ class PaperTradingEngine:
             "price": px,
             "exec_price": exec_price,
             "fee": fee,
+            "allocated_buy_fee": allocated_buy_fee,
             "tax": tax,
             "slippage": slippage_cost,
             "net_amount": net_proceeds,
@@ -426,25 +483,25 @@ class PaperTradingEngine:
         if float(benchmark_value) <= 0.0:
             raise ValueError("benchmark_value must be positive.")
 
-        state = self.get_account_state()
-        cash = float(state["cash"])
-        initial_cash = float(state["initial_cash"])
-        bench_start = float(state["benchmark_start"])
+        with self._write_transaction() as conn:
+            state = dict(conn.execute("SELECT * FROM account_state WHERE id = 1").fetchone())
+            cash = float(state["cash"])
+            initial_cash = float(state["initial_cash"])
+            bench_start = float(state["benchmark_start"])
 
-        positions = self.get_positions()
-        positions_value = 0.0
-        for _, row in positions.iterrows():
-            ticker = str(row["ticker"])
-            mark_price = float(market_prices.get(ticker, row["avg_price"]))
-            positions_value += int(row["quantity"]) * mark_price
+            pos_rows = conn.execute("SELECT ticker, quantity, avg_price FROM positions").fetchall()
+            positions_value = 0.0
+            for row in pos_rows:
+                ticker = str(row["ticker"])
+                mark_price = float(market_prices.get(ticker, row["avg_price"]))
+                positions_value += int(row["quantity"]) * mark_price
 
-        nav = cash + positions_value
-        portfolio_ret_pct = ((nav / initial_cash) - 1.0) * 100.0
-        bench_ret_pct = ((float(benchmark_value) / bench_start) - 1.0) * 100.0
-        alpha_pct = portfolio_ret_pct - bench_ret_pct
+            nav = cash + positions_value
+            portfolio_ret_pct = ((nav / initial_cash) - 1.0) * 100.0
+            bench_ret_pct = ((float(benchmark_value) / bench_start) - 1.0) * 100.0
+            alpha_pct = portfolio_ret_pct - bench_ret_pct
 
-        with self._conn:
-            self._conn.execute(
+            conn.execute(
                 """
                 INSERT INTO nav_history (
                     date, cash, positions_value, nav, benchmark_value,
@@ -498,9 +555,10 @@ class PaperTradingEngine:
         for _, row in positions.iterrows():
             qty = int(row["quantity"])
             avg_px = float(row["avg_price"])
+            buy_fee = float(row["buy_fee"])
             mark_px = float(prices.get(str(row["ticker"]), avg_px))
             positions_value += qty * mark_px
-            cost_basis += qty * avg_px
+            cost_basis += qty * avg_px + buy_fee
 
         total_nav = cash + positions_value
         total_return_pct = ((total_nav / initial_cash) - 1.0) * 100.0

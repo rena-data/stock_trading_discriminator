@@ -84,7 +84,8 @@ def main():
     render_comparison_table(df)
 
     # 11. 탭으로 구분된 신호 카드
-    render_tabs_with_signals(df_filtered, df_all=df)
+    kospi_current = market_indices.get("KOSPI", {}).get("current") if isinstance(market_indices, dict) else None
+    render_tabs_with_signals(df_filtered, df_all=df, benchmark_value=kospi_current)
 
     # 12. 푸터
     render_footer()
@@ -131,6 +132,7 @@ def apply_filters(df: pd.DataFrame, filters: dict) -> pd.DataFrame:
 def render_tabs_with_signals(
     df_filtered: pd.DataFrame,
     df_all: pd.DataFrame | None = None,
+    benchmark_value: float | None = None,
 ):
     """
     탭으로 구분된 신호 카드 렌더링
@@ -184,7 +186,10 @@ def render_tabs_with_signals(
         render_portfolio_backtest_panel()
 
     with tab6:
-        render_strategic_quant_panel(df_all if df_all is not None else df_filtered)
+        render_strategic_quant_panel(
+            df_all if df_all is not None else df_filtered,
+            benchmark_value=benchmark_value,
+        )
 
 
 if __name__ == "__main__":

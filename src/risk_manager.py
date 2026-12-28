@@ -354,20 +354,24 @@ class ATRVolatilityRiskManager:
         levels: DynamicRiskLevels,
         highest_price: float | None = None,
     ) -> tuple[bool, str]:
-        """Check whether current_price breaches dynamic SL, TP, or trailing stop."""
+        """Check whether current_price breaches dynamic SL, TP, or trailing stop.
+
+        Honors ``levels.trailing_stop_price`` when ``highest_price`` is omitted, and
+        ratchets the trailing stop upward (never downward) when a higher peak is given.
+        """
         price = float(current_price)
         if price <= levels.stop_loss_price:
             return True, "atr_stop_loss"
         if price >= levels.take_profit_price:
             return True, "atr_take_profit"
 
-        anchor = (
-            levels.entry_price
-            if highest_price is None
-            else max(levels.entry_price, float(highest_price))
-        )
-        trailing_stop = max(0.0, anchor - self.config.k_trail * levels.atr)
-        if anchor > levels.entry_price and price <= trailing_stop:
+        effective_trailing = float(levels.trailing_stop_price)
+        if highest_price is not None:
+            anchor = max(levels.entry_price, float(highest_price))
+            candidate_trailing = max(0.0, anchor - self.config.k_trail * levels.atr)
+            effective_trailing = max(effective_trailing, candidate_trailing)
+
+        if effective_trailing > 0.0 and price <= effective_trailing:
             return True, "atr_trailing_stop"
 
         return False, "hold"
